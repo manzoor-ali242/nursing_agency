@@ -1,0 +1,210 @@
+import { getChatGPTUser } from "@/app/chatgpt-auth";
+import { agencyCounts, accountFor, all, db, hasOwner, ownerSetupCode, recordsFor, reviewsFor } from "@/lib/agency-server";
+import { modules, requestStatuses, reviewQuestions, reviewStatuses, services, timingOptions, type AccountRow, type Field, type RequestRow } from "@/lib/agency";
+
+export const dynamic = "force-dynamic";
+
+class Invalid extends Error {
+  constructor(message: string, readonly status = 400) { super(message); }
+}
+
+function json(body: unknown, status = 200) {
+  return Response.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
+}
+
+function failure(error: unknown) {
+  if (error instanceof Invalid) return json({ error: error.message }, error.status);
+  console.error("Agency request failed", error instanceof Error ? error.name : "Unknown error");
+  return json({ error: "The care portal is temporarily unavailable. Please try again." }, 503);
+}
+
+type Input = Record<string, unknown>;
+
+function object(value: unknown): Input {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Invalid("Invalid form data.");
+  return value as Input;
+}
+
+function field(body: Input, key: string, label: string, max: number, optional = false) {
+  const value = typeof body[key] === "string" ? body[key].trim() : "";
+  if ((!optional && !value) || value.length > max) throw new Invalid(`Check the ${label.toLowerCase()} field.`);
+  return value;
+}
+
+function choice(body: Input, key: string, label: string, options: readonly string[]) {
+  const value = field(body, key, label, 100);
+  if (!options.includes(value)) throw new Invalid(`Select a valid ${label.toLowerCase()}.`);
+  return value;
+}
+
+function formField(body: Input, config: Field) {
+  const value = field(body, config.key, config.label, config.type === "textarea" ? 2500 : 180, config.optional);
+  if (!value) return "";
+  if (config.type === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) throw new Invalid("Enter a valid email address.");
+  if (config.type === "number" && (!/^\d{1,10}(\.\d{1,2})?$/.test(value) || !Number.isFinite(Number(value)))) throw new Invalid(`Enter a valid ${config.label.toLowerCase()}.`);
+  if (config.type === "date" && (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString().slice(0, 10) !== value)) throw new Invalid("Enter a valid date.");
+  if (config.type === "time" && !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) throw new Invalid("Enter a valid time.");
+  return config.type === "email" ? value.toLowerCase() : value;
+}
+
+function requireAdmin(account: AccountRow) {
+  if (account.role !== "admin") throw new Invalid("This section is available to agency administrators.", 403);
+}
+
+async function currentAccount() {
+  const user = await getChatGPTUser();
+  return user ? accountFor(user) : null;
+}
+
+function requireAccount(account: AccountRow | null) {
+  if (!account) throw new Invalid("Sign in to use the care portal.", 401);
+  return account;
+}
+
+export async function GET(request: Request) {
+  try {
+    const account = requireAccount(await currentAccount());
+    const section = new URL(request.url).searchParams.get("section");
+    if (section === "self") {
+      return json({ account, canSetUp: Boolean(ownerSetupCode) && account.role !== "admin" && !(await hasOwner()) });
+    }
+    if (section === "my-requests" && account.role === "client") {
+      return json({ rows: await all<RequestRow>("SELECT id,name,phone,area,service,timing,status,created_at FROM care_requests WHERE account_id=? ORDER BY created_at DESC", account.id) });
+    }
+    if (section === "my-reviews" && account.role === "client") return json({ rows: await reviewsFor(account.id) });
+    if (section === "my-shifts" && account.role === "staff") {
+      return json({ rows: await all(`
+        SELECT id, status,
+          json_extract(detail,'$.name') AS name, json_extract(detail,'$.date') AS date,
+          json_extract(detail,'$.start') AS start, json_extract(detail,'$.end') AS end,
+          json_extract(detail,'$.area') AS area
+        FROM agency_records WHERE module='assignments' AND staff_email=? ORDER BY date DESC,start DESC
+      `, account.email) });
+    }
+    requireAdmin(account);
+    if (section === "overview") return json({ counts: await agencyCounts() });
+    if (section === "requests") return json({ rows: await all<RequestRow>("SELECT id,name,phone,area,service,timing,status,internal_note,created_at FROM care_requests ORDER BY created_at DESC") });
+    if (section === "reviews") return json({ rows: await reviewsFor() });
+    if (section === "users") return json({ rows: await all<AccountRow>(`
+      SELECT a.id,a.name,a.email,a.created_at,CASE WHEN o.account_id IS NOT NULL THEN 'admin' ELSE a.role END AS role
+      FROM accounts a LEFT JOIN owner_access o ON a.id=o.account_id ORDER BY a.created_at DESC
+    `) });
+    if (section && modules.some(module => module.id === section)) return json({ rows: await recordsFor(section) });
+    throw new Invalid("Choose a valid portal section.", 404);
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+async function requestCare(body: Input, account: AccountRow | null) {
+  const id = crypto.randomUUID();
+  const name = field(body, "name", "name", 100);
+  const rawPhone = field(body, "phone", "phone number", 22);
+  const phone = rawPhone.replace(/[\s()-]/g, "").replace(/^0(?=3\d{9}$)/, "+92").replace(/^92(?=3\d{9}$)/, "+92");
+  if (!/^\+?\d{7,15}$/.test(phone)) throw new Invalid("Enter a valid phone number.");
+  const area = field(body, "area", "area", 100);
+  const service = choice(body, "service", "service", services.map(option => option.name));
+  const timing = choice(body, "timing", "timing", timingOptions);
+  if (body.website) throw new Invalid("Please submit the form again.");
+  const owner = account?.role === "client" ? account.id : null;
+  const result = await db.prepare(`
+    INSERT INTO care_requests(id,account_id,name,phone,area,service,timing)
+    SELECT ?,?,?,?,?,?,? WHERE (
+      SELECT COUNT(*) FROM care_requests WHERE (phone=? OR account_id=?) AND created_at>=datetime('now','-1 hour')
+    )<5
+  `).bind(id, owner, name, phone, area, service, timing, phone, owner).run();
+  if (!result.meta.changes) throw new Invalid("You’ve sent several requests recently. Please call the care team for help.", 429);
+  return json({ reference: id.slice(0, 8).toUpperCase() }, 201);
+}
+
+async function saveReview(body: Input, account: AccountRow) {
+  if (account.role !== "client") throw new Invalid("Sign in with a client account to submit a review.", 403);
+  const reviewer = field(body, "reviewer", "reviewer name", 110);
+  const staff = field(body, "staff", "assigned staff name", 110);
+  const patient = field(body, "patient", "patient name", 110);
+  const address = field(body, "address", "patient address", 260);
+  const date = formField(body, { key: "date", label: "Review date", type: "date" });
+  const signature = field(body, "signature", "signature", 110);
+  const remarks = field(body, "remarks", "remarks", 2000, true);
+  if (!Array.isArray(body.checks) || body.checks.length !== reviewQuestions.length) throw new Invalid("Complete every review question.");
+  const checks = body.checks.map(raw => {
+    const item = object(raw);
+    return { answer: choice(item, "answer", "checklist answer", ["Yes", "No"]), note: field(item, "note", "checklist remarks", 250, true) };
+  });
+  await db.prepare(`
+    INSERT INTO client_reviews(id,account_id,reviewer,staff,patient,address,review_date,signature,checks,remarks)
+    VALUES(?,?,?,?,?,?,?,?,?,?)
+  `).bind(crypto.randomUUID(), account.id, reviewer, staff, patient, address, date, signature, JSON.stringify(checks), remarks).run();
+  return json({ ok: true }, 201);
+}
+
+async function claimOwner(body: Input, account: AccountRow) {
+  const code = field(body, "code", "setup code", 100);
+  if (!ownerSetupCode || await hasOwner()) throw new Invalid("Owner setup is unavailable.", 403);
+  const digest = async (value: string) => new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)));
+  const [expected, actual] = await Promise.all([digest(ownerSetupCode), digest(code)]);
+  let mismatch = 0;
+  for (let i = 0; i < expected.length; i++) mismatch |= expected[i] ^ actual[i];
+  if (mismatch) throw new Invalid("The setup code is incorrect.", 403);
+  const result = await db.prepare("INSERT INTO owner_access(slot,account_id) VALUES(1,?) ON CONFLICT(slot) DO NOTHING").bind(account.id).run();
+  if (!result.meta.changes) throw new Invalid("Owner setup has already been completed.", 409);
+  return json({ ok: true });
+}
+
+async function saveAdmin(body: Input) {
+  const action = body.action;
+  const id = field(body, "id", "record reference", 100, action === "record");
+  if (action === "request-status" || action === "review-status") {
+    const status = choice(body, "status", "status", action === "request-status" ? requestStatuses : reviewStatuses);
+    const note = field(body, "note", "internal note", 2500, true);
+    const table = action === "request-status" ? "care_requests" : "client_reviews";
+    const result = await db.prepare(`UPDATE ${table} SET status=?,internal_note=? WHERE id=?`).bind(status, note, id).run();
+    if (!result.meta.changes) throw new Invalid("Record not found.", 404);
+    return json({ ok: true });
+  }
+  if (action === "role") {
+    const role = choice(body, "role", "role", ["client", "staff"]);
+    const result = await db.prepare("UPDATE accounts SET role=? WHERE id=? AND NOT EXISTS (SELECT 1 FROM owner_access WHERE account_id=?)").bind(role, id, id).run();
+    if (!result.meta.changes) throw new Invalid("This account cannot be updated.", 404);
+    return json({ ok: true });
+  }
+  if (action !== "record") throw new Invalid("Choose a valid action.");
+  const module = modules.find(item => item.id === body.module);
+  if (!module) throw new Invalid("Choose a valid module.");
+  const input = object(body.detail);
+  const detail = Object.fromEntries(module.fields.map(config => [config.key, formField(input, config)]));
+  const status = choice(body, "status", "status", module.statuses);
+  if (module.id === "leave" && detail.from > detail.to) throw new Invalid("The leave end date must be on or after the start date.");
+  if (module.id === "payroll" && Number(detail.deductions) > Number(detail.gross)) throw new Invalid("Deductions cannot exceed gross pay.");
+  if (module.id === "inventory" && !/^\d+$/.test(detail.quantity)) throw new Invalid("Enter a whole number for stock quantity.");
+  const staffEmail = module.id === "assignments" ? detail.staffEmail : "";
+  if (id) {
+    const result = await db.prepare("UPDATE agency_records SET status=?,detail=?,staff_email=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND module=?").bind(status, JSON.stringify(detail), staffEmail, id, module.id).run();
+    if (!result.meta.changes) throw new Invalid("Record not found.", 404);
+  } else {
+    await db.prepare("INSERT INTO agency_records(id,module,status,detail,staff_email) VALUES(?,?,?,?,?)").bind(crypto.randomUUID(), module.id, status, JSON.stringify(detail), staffEmail).run();
+  }
+  return json({ ok: true }, id ? 200 : 201);
+}
+
+export async function POST(request: Request) {
+  try {
+    const origin = request.headers.get("origin");
+    if ((origin && origin !== new URL(request.url).origin) || request.headers.get("sec-fetch-site") === "cross-site") throw new Invalid("Submit this form from the care portal.", 403);
+    if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) throw new Invalid("Expected a JSON form.", 415);
+    const raw = await request.text();
+    if (raw.length > 24000) throw new Invalid("The submitted form is too long.", 413);
+    let value: unknown;
+    try { value = JSON.parse(raw); } catch { throw new Invalid("Invalid form data."); }
+    const body = object(value);
+    const account = await currentAccount();
+    if (body.action === "request") return await requestCare(body, account);
+    const signedIn = requireAccount(account);
+    if (body.action === "review") return await saveReview(body, signedIn);
+    if (body.action === "claim-owner") return await claimOwner(body, signedIn);
+    requireAdmin(signedIn);
+    return await saveAdmin(body);
+  } catch (error) {
+    return failure(error);
+  }
+}

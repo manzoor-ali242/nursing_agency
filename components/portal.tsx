@@ -1,0 +1,292 @@
+"use client";
+
+import { CheckCircle2, ChevronDown, CircleAlert, ClipboardList, LogOut, Menu, Plus, Search, X } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { AgencyIcon } from "@/components/agency-icon";
+import { Brand } from "@/components/brand";
+import { modules, requestStatuses, reviewQuestions, reviewStatuses, type AccountRow, type AgencyRecord, type RequestRow, type ReviewRow } from "@/lib/agency";
+
+type Module = (typeof modules)[number];
+type Counts = { requests: number; reviews: number; accounts: number; records: { id: string; count: number }[] };
+type Shift = { id: string; name: string; date: string; start: string; end: string; area: string; status: string };
+type Row = RequestRow | ReviewRow | AgencyRecord | AccountRow | Shift;
+type Edit = { type: "record"; record?: AgencyRecord } | { type: "request"; record: RequestRow } | { type: "review"; record?: ReviewRow } | { type: "user"; record: AccountRow } | { type: "setup" };
+type Nav = { id: string; name: string; icon: string };
+
+const operational = modules.slice(0, 8);
+const financial = modules.slice(8);
+const adminStart = [
+  { id: "overview", name: "Overview", icon: "dashboard" },
+  { id: "requests", name: "Care requests", icon: "clipboard" },
+  { id: "reviews", name: "Client reviews", icon: "review" },
+];
+const adminEnd = [{ id: "users", name: "Users & access", icon: "shield" }];
+const clientMenu = [{ id: "my-requests", name: "My requests", icon: "clipboard" }, { id: "my-reviews", name: "My reviews", icon: "review" }];
+const staffMenu = [{ id: "my-shifts", name: "My shifts", icon: "calendar" }];
+
+const dates = new Intl.DateTimeFormat("en-PK", { dateStyle: "medium", timeZone: "Asia/Karachi" });
+function dateLabel(value: string) {
+  const date = new Date(value.includes(" ") ? value.replace(" ", "T") + "Z" : value);
+  return Number.isFinite(date.getTime()) ? dates.format(date) : value;
+}
+function badge(value: string) {
+  const status = value === "client" || value === "staff" || value === "admin" ? value[0].toUpperCase() + value.slice(1) : value;
+  const color = ["Active", "Completed", "Paid", "Reviewed", "Approved", "Resolved", "Reconciled", "Present", "Available", "Admin"].includes(status) ? "green"
+    : ["New", "Pending", "Follow-up", "Late", "On hold", "Onboarding"].includes(status) ? "amber" : "plain";
+  return <span className={`status status-${color}`}>{status}</span>;
+}
+
+async function read<T>(section: string, signal?: AbortSignal) {
+  const response = await fetch(`/api/agency?section=${encodeURIComponent(section)}`, { cache: "no-store", signal });
+  const data = await response.json() as T & { error?: string };
+  if (!response.ok) throw new Error(data.error || "The portal could not be loaded.");
+  return data;
+}
+
+async function send(body: Record<string, unknown>) {
+  const response = await fetch("/api/agency", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await response.json() as { error?: string };
+  if (!response.ok) throw new Error(data.error || "Changes could not be saved.");
+}
+
+function PageTable({ columns, rows, message }: { columns: string[]; rows: ReactNode[][]; message: string }) {
+  if (!rows.length) return <div className="empty"><span className="icon-tile"><ClipboardList size={23} aria-hidden /></span><p>{message}</p></div>;
+  return <div className="table-scroll"><table><thead><tr>{columns.map(column => <th scope="col" key={column}>{column}</th>)}</tr></thead><tbody>
+    {rows.map((row, index) => <tr key={index}>{row.map((cell, column) => <td key={column}>{cell}</td>)}</tr>)}
+  </tbody></table></div>;
+}
+
+function NavGroup({ title, items, section, choose }: { title: string; items: Nav[]; section: string; choose: (section: string) => void }) {
+  return <div className="nav-group"><p>{title}</p>{items.map(item => <button type="button" key={item.id} onClick={() => choose(item.id)} aria-current={section === item.id ? "page" : undefined}><AgencyIcon name={item.icon} size={18} />{item.name}</button>)}</div>;
+}
+
+function Dashboard({ counts, choose }: { counts: Counts; choose: (section: string) => void }) {
+  const cards = [
+    { label: "New care requests", id: "requests", count: counts.requests, icon: "clipboard" },
+    { label: "Reviews to check", id: "reviews", count: counts.reviews, icon: "review" },
+    { label: "Assignments", id: "assignments", count: counts.records.find(item => item.id === "assignments")?.count ?? 0, icon: "calendar" },
+    { label: "Portal accounts", id: "users", count: counts.accounts, icon: "users" },
+  ];
+  return <>
+    <div className="metric-grid">{cards.map(card => <button className="metric-card" key={card.id} onClick={() => choose(card.id)}><span className="icon-tile"><AgencyIcon name={card.icon} size={20} /></span><span>{card.label}</span><strong>{card.count}</strong></button>)}</div>
+    <div className="portal-card reports"><h2>Records & reports</h2><p>Open a register or download its records as a CSV.</p><ul>{counts.records.map(item => {
+      const module = modules.find(entry => entry.id === item.id);
+      return module && <li key={item.id}><button className="text-link inline-button" onClick={() => choose(item.id)}>{module.name}</button><span>{item.count}</span><a className="text-link" href={`/api/agency/export?module=${item.id}`}>CSV<span className="sr-only"> for {module.name}</span></a></li>;
+    })}</ul></div>
+  </>;
+}
+
+function ReviewFields() {
+  return <>
+    <div className="fields-grid">
+      <label>Your name<input name="reviewer" required maxLength={110} /></label>
+      <label>Assigned staff name<input name="staff" required maxLength={110} /></label>
+      <label>Patient name<input name="patient" required maxLength={110} /></label>
+      <label>Review date<input name="date" type="date" required /></label>
+    </div>
+    <label>Patient address<input name="address" required maxLength={260} /></label>
+    <div className="review-questions">{reviewQuestions.map((question, index) => <fieldset key={question}>
+      <legend>{question}</legend>
+      <div className="radio-row">{["Yes", "No"].map(answer => <label key={answer}><input type="radio" name={`check-${index}`} value={answer} required />{answer}</label>)}</div>
+      <label>Remarks for this item <span className="optional">(optional)</span><input name={`note-${index}`} maxLength={250} /></label>
+    </fieldset>)}</div>
+    <label>Additional remarks <span className="optional">(optional)</span><textarea name="remarks" maxLength={2000} /></label>
+    <label>Signature (type your full name)<input name="signature" required maxLength={110} /></label>
+  </>;
+}
+
+function Editor({ edit, module, admin, close, saved }: { edit: Edit; module?: Module; admin: boolean; close: () => void; saved: (message: string) => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  const isExistingReview = edit.type === "review" && Boolean(edit.record);
+  const showSubmit = !isExistingReview || admin;
+  const heading = edit.type === "record" ? (edit.record ? "Edit " : "Add ") + module?.item
+    : edit.type === "review" ? (edit.record ? "Staff review" : "Review your care")
+    : edit.type === "request" ? "Care request"
+    : edit.type === "user" ? "Edit account access" : "Set up administrator access";
+
+  function payload(form: FormData): Record<string, unknown> {
+    const data = Object.fromEntries(form);
+    if (edit.type === "setup") return { action: "claim-owner", code: data.code };
+    if (edit.type === "user") return { action: "role", id: edit.record.id, role: data.role };
+    if (edit.type === "request") return { action: "request-status", id: edit.record.id, status: data.status, note: data.note };
+    if (edit.type === "review" && edit.record) return { action: "review-status", id: edit.record.id, status: data.status, note: data.note };
+    if (edit.type === "review") return {
+      action: "review", reviewer: data.reviewer, staff: data.staff, patient: data.patient, address: data.address,
+      signature: data.signature, date: data.date, remarks: data.remarks,
+      checks: reviewQuestions.map((_, index) => ({ answer: data[`check-${index}`], note: data[`note-${index}`] })),
+    };
+    return { action: "record", module: module?.id, id: edit.record?.id, status: data.status, detail: data };
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending || !showSubmit) return;
+    setPending(true);
+    setError("");
+    try {
+      await send(payload(new FormData(event.currentTarget)));
+      saved(edit.type === "review" && !edit.record ? "Review submitted." : edit.type === "setup" ? "Administrator access activated." : "Changes saved.");
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Please try again.");
+      setPending(false);
+    }
+  }
+
+  return <dialog className="editor" ref={dialog} aria-labelledby="editor-title" onCancel={event => { event.preventDefault(); if (!pending) close(); }}>
+    <div className="editor-head"><h2 id="editor-title">{heading}</h2><button type="button" className="button button-light icon-button" aria-label="Close" disabled={pending} onClick={close}><X size={19} aria-hidden /></button></div>
+    <form className="editor-form" onSubmit={submit}>
+      {edit.type === "setup" && <label>One-time setup code<input name="code" type="password" required maxLength={100} autoComplete="off" /></label>}
+      {edit.type === "user" && <><p>{edit.record.name} <span className="muted">({edit.record.email})</span></p><label>Role<select name="role" defaultValue={edit.record.role}><option value="client">Client</option><option value="staff">Staff</option></select></label><p className="muted">Staff can view shifts assigned to their portal email. Clients can submit requests and reviews.</p></>}
+      {edit.type === "request" && <>
+        <dl className="record-details"><div><dt>Reference</dt><dd>{edit.record.id.slice(0, 8).toUpperCase()}</dd></div><div><dt>Name</dt><dd>{edit.record.name}</dd></div><div><dt>Phone</dt><dd><a className="text-link" href={`tel:${edit.record.phone}`}>{edit.record.phone}</a></dd></div><div><dt>Area</dt><dd>{edit.record.area}</dd></div><div><dt>Service</dt><dd>{edit.record.service}</dd></div><div><dt>Timing</dt><dd>{edit.record.timing}</dd></div></dl>
+        <label>Status<select name="status" defaultValue={edit.record.status}>{requestStatuses.map(status => <option key={status}>{status}</option>)}</select></label>
+        <label>Internal note<textarea name="note" defaultValue={edit.record.internal_note} maxLength={2500} /></label>
+      </>}
+      {edit.type === "review" && (edit.record ? <>
+        <dl className="record-details"><div><dt>Reviewer</dt><dd>{edit.record.reviewer}</dd></div><div><dt>Staff</dt><dd>{edit.record.staff}</dd></div><div><dt>Patient</dt><dd>{edit.record.patient}</dd></div><div><dt>Address</dt><dd>{edit.record.address}</dd></div><div><dt>Review date</dt><dd>{dateLabel(edit.record.review_date)}</dd></div><div><dt>Signature</dt><dd>{edit.record.signature}</dd></div></dl>
+        <dl className="answer-list">{reviewQuestions.map((question, index) => { const check = edit.record?.checks[index]; return <div key={question}><dt>{question}</dt><dd><strong>{check?.answer}</strong>{check?.note && <span>{check.note}</span>}</dd></div>; })}</dl>
+        {edit.record.remarks && <p><strong>Additional remarks</strong><br />{edit.record.remarks}</p>}
+        {admin && <><label>Status<select name="status" defaultValue={edit.record.status}>{reviewStatuses.map(status => <option key={status}>{status}</option>)}</select></label><label>Internal note<textarea name="note" defaultValue={edit.record.internal_note} maxLength={2500} /></label></>}
+      </> : <ReviewFields />)}
+      {edit.type === "record" && module && <>
+        <div className="fields-grid">{module.fields.map(field => <label className={field.type === "textarea" ? "full" : undefined} key={field.key}>{field.label}
+          {field.type === "textarea" ? <textarea name={field.key} maxLength={2500} required={!field.optional} defaultValue={edit.record?.detail[field.key]} /> : <input name={field.key} type={field.type ?? "text"} maxLength={180} required={!field.optional} min={field.type === "number" ? 0 : undefined} step={field.type === "number" ? (field.key === "quantity" ? 1 : ".01") : undefined} defaultValue={edit.record?.detail[field.key]} />}
+        </label>)}</div>
+        <label>Status<select name="status" defaultValue={edit.record?.status ?? module.statuses[0]}>{module.statuses.map(status => <option key={status}>{status}</option>)}</select></label>
+      </>}
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="editor-actions"><button type="button" className="button button-light" disabled={pending} onClick={close}>{showSubmit ? "Cancel" : "Close"}</button>{showSubmit && <button className="button button-primary" disabled={pending}>{pending ? "Saving…" : edit.type === "review" && !edit.record ? "Submit review" : "Save"}</button>}</div>
+    </form>
+  </dialog>;
+}
+
+export function Portal({ signOut }: { signOut: string }) {
+  const [account, setAccount] = useState<AccountRow>();
+  const [canSetUp, setCanSetUp] = useState(false);
+  const [section, setSection] = useState("");
+  const [revision, setRevision] = useState(0);
+  const [rows, setRows] = useState<Row[]>([]);
+  const [counts, setCounts] = useState<Counts>();
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [search, setSearch] = useState("");
+  const [edit, setEdit] = useState<Edit>();
+  const [navigation, setNavigation] = useState(false);
+  const [finance, setFinance] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    read<{ account: AccountRow; canSetUp: boolean }>("self", controller.signal).then(data => {
+      setAccount(data.account);
+      setCanSetUp(data.canSetUp);
+      setSection(current => current || (data.account.role === "admin" ? "overview" : data.account.role === "staff" ? "my-shifts" : "my-requests"));
+    }).catch(failure => { if (!controller.signal.aborted) { setError(failure.message); setLoading(false); } });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    if (!section) return;
+    const controller = new AbortController();
+    read<{ rows?: Row[]; counts?: Counts }>(section, controller.signal).then(data => {
+      setRows(data.rows ?? []);
+      setCounts(data.counts);
+      setLoading(false);
+    }).catch(failure => { if (!controller.signal.aborted) { setError(failure.message); setLoading(false); } });
+    return () => controller.abort();
+  }, [revision, section]);
+
+  function choose(next: string) {
+    setNavigation(false);
+    if (next === section) return;
+    setSearch("");
+    setNotice("");
+    setError("");
+    setLoading(true);
+    setSection(next);
+  }
+
+  async function onSaved(message: string) {
+    setEdit(undefined);
+    setNotice(message);
+    setError("");
+    if (edit?.type === "setup") {
+      try {
+        const data = await read<{ account: AccountRow }>("self");
+        setAccount(data.account);
+        setCanSetUp(false);
+        choose("overview");
+      } catch (failure) { setError(failure instanceof Error ? failure.message : "Reload the portal to see your updated access."); }
+    }
+    setRevision(value => value + 1);
+  }
+
+  const admin = account?.role === "admin";
+  const module = modules.find(item => item.id === section);
+  const title = [...adminStart, ...adminEnd, ...clientMenu, ...staffMenu].find(item => item.id === section)?.name ?? module?.name ?? "Care portal";
+  const filtered = rows.filter(row => JSON.stringify(row).toLowerCase().includes(search.toLowerCase().trim()));
+  const roleLabel = admin ? "Administration" : account?.role === "staff" ? "Staff portal" : "Client portal";
+
+  function table() {
+    const open = (label: string, value: Edit) => <button className="text-link inline-button" onClick={() => setEdit(value)}>{label}</button>;
+    if (section === "requests" || section === "my-requests") {
+      const requestRows = (filtered as RequestRow[]).map(row => [<strong key="service">{row.service}</strong>, row.name, row.area, dateLabel(row.created_at), badge(row.status), ...(admin ? [open("Manage", { type: "request", record: row })] : [])]);
+      return <PageTable columns={["Service", "Requested by", "Area", "Received", "Status", ...(admin ? ["Details"] : [])]} rows={requestRows} message={search ? "No requests match your search." : "There are no care requests yet."} />;
+    }
+    if (section === "reviews" || section === "my-reviews") {
+      return <PageTable columns={["Staff member", "Reviewer", "Date", "Status", "Details"]} rows={(filtered as ReviewRow[]).map(row => [row.staff, row.reviewer, dateLabel(row.review_date), badge(row.status), open("View review", { type: "review", record: row })])} message={search ? "No reviews match your search." : "There are no reviews yet."} />;
+    }
+    if (section === "users") {
+      return <PageTable columns={["Account", "Email", "Role", "Joined", "Access"]} rows={(filtered as AccountRow[]).map(row => [row.name, row.email, badge(row.role), dateLabel(row.created_at), row.role === "admin" ? "Site owner" : open("Change role", { type: "user", record: row })])} message="No accounts match your search." />;
+    }
+    if (section === "my-shifts") {
+      return <PageTable columns={["Shift", "Date", "Time", "Area", "Status"]} rows={(filtered as Shift[]).map(row => [row.name, dateLabel(row.date), `${row.start}–${row.end}`, row.area, badge(row.status)])} message={search ? "No shifts match your search." : "No shifts are assigned to your account yet."} />;
+    }
+    if (!module) return null;
+    const visibleFields = module.fields.filter(field => field.type !== "textarea").slice(0, 4);
+    return <PageTable columns={[...visibleFields.map(field => field.label), "Status", "Details"]} rows={(filtered as AgencyRecord[]).map(row => [
+      ...visibleFields.map(field => field.type === "date" ? dateLabel(row.detail[field.key] || "") : (row.detail[field.key] || "—")), badge(row.status), open("Edit", { type: "record", record: row }),
+    ])} message={search ? "No records match your search." : "There are no records in this register yet."} />;
+  }
+
+  return <div className="portal-shell">
+    <header className="portal-header"><Brand /><div>
+      {account && <span className="portal-name">{account.name}</span>}
+      <a className="button button-light" href={signOut} target="_top"><LogOut size={16} aria-hidden /> Sign out</a>
+      <button className="button button-light icon-button portal-menu-toggle" aria-expanded={navigation} aria-controls="portal-nav" onClick={() => setNavigation(!navigation)} aria-label="Toggle portal navigation">{navigation ? <X size={20} /> : <Menu size={20} />}</button>
+    </div></header>
+    <div className="portal-body">
+      <aside id="portal-nav" className={`portal-nav ${navigation ? "visible" : ""}`} aria-label="Portal navigation">
+        {admin ? <>
+          <NavGroup title="Overview" items={adminStart} section={section} choose={choose} />
+          <NavGroup title="Care operations" items={operational} section={section} choose={choose} />
+          <button className="finance-toggle" onClick={() => setFinance(!finance)} aria-expanded={finance}><AgencyIcon name="wallet" size={18} /> Finance<ChevronDown size={15} aria-hidden /></button>
+          {finance && <NavGroup title="Finance records" items={financial} section={section} choose={choose} />}
+          <NavGroup title="Administration" items={adminEnd} section={section} choose={choose} />
+        </> : account && <NavGroup title={roleLabel} items={account.role === "staff" ? staffMenu : clientMenu} section={section} choose={choose} />}
+        {canSetUp && <button className="button button-light setup-button" onClick={() => setEdit({ type: "setup" })}>Administrator setup</button>}
+      </aside>
+      <main className="portal-main" id="portal-content">
+        <div className="portal-heading"><div><p className="eyebrow">{account ? roleLabel.toUpperCase() : "HEALTH CARE STATION"}</p><h1>{title}</h1>
+          <p>{module?.description ?? (section === "overview" ? "Manage care, staffing and agency records." : section === "users" ? "Choose client or staff access for registered accounts." : section === "my-requests" ? "Track care requests you sent while signed in." : section === "my-reviews" ? "Send feedback directly to the care team." : "")}</p>
+        </div><div className="portal-actions">
+          {module && <><a className="button button-light" href={`/api/agency/export?module=${module.id}`}>Export CSV</a><button className="button button-primary" onClick={() => setEdit({ type: "record" })}><Plus size={17} aria-hidden /> Add {module.item}</button></>}
+          {section === "my-requests" && <a className="button button-primary" href="/#request"><Plus size={17} aria-hidden /> Request care</a>}
+          {section === "my-reviews" && <button className="button button-primary" onClick={() => setEdit({ type: "review" })}><Plus size={17} aria-hidden /> Write a review</button>}
+        </div></div>
+        {notice && <p className="portal-notice" role="status"><CheckCircle2 size={17} aria-hidden />{notice}</p>}
+        {error && <p className="form-error" role="alert"><CircleAlert size={16} aria-hidden /> {error}</p>}
+        {loading ? <p className="loading" role="status">Loading care portal…</p> : !error && (section === "overview" && counts ? <Dashboard counts={counts} choose={choose} /> : section && <div className="portal-card">
+          <div className="table-tools"><label className="search-input"><span className="sr-only">Search {title}</span><Search size={17} aria-hidden /><input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search records" /></label><span>{filtered.length} {filtered.length === 1 ? "record" : "records"}</span></div>
+          {table()}
+        </div>)}
+      </main>
+    </div>
+    {edit && <Editor edit={edit} module={module} admin={admin} close={() => setEdit(undefined)} saved={onSaved} />}
+  </div>;
+}
