@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import type { ChatGPTUser } from "@/app/chatgpt-auth";
 import { modules, type AccountRow, type AgencyRecord, type ReviewRow } from "@/lib/agency";
+import { nurseApplicationPageSize, nurseApplicationStatuses, type AdminNurseApplication, type NurseApplication, type NurseApplicationList, type NurseApplicationStatus } from "@/lib/nurse-applications";
 
 const runtime = env as { DB: D1Database; HCS_OWNER_SETUP_CODE?: string };
 export const db = runtime.DB;
@@ -42,6 +43,41 @@ export async function reviewsFor(accountId?: string) {
     ? await all<ReviewData>(`SELECT ${columns} FROM client_reviews WHERE account_id=? ORDER BY created_at DESC`, accountId)
     : await all<ReviewData>(`SELECT ${columns}, internal_note FROM client_reviews ORDER BY created_at DESC`);
   return rows.map(row => ({ ...row, checks: JSON.parse(row.checks) as ReviewRow["checks"] }));
+}
+
+export async function nurseApplicationFor(accountId: string) {
+  return db.prepare(`
+    SELECT name,phone,area,qualification,experience,specialties,registration,availability,
+      remarks,status,revision,submitted_at,updated_at
+    FROM nurse_applications WHERE account_id=?
+  `).bind(accountId).first<NurseApplication>();
+}
+
+export async function nurseApplicationList(params: URLSearchParams): Promise<NurseApplicationList> {
+  const search = (params.get("q") ?? "").trim().slice(0, 120).toLowerCase();
+  const filter = params.get("status") as NurseApplicationStatus | null;
+  const status = filter && nurseApplicationStatuses.includes(filter) ? filter : "";
+  const requestedPage = Number(params.get("page"));
+  const criteria = `
+    FROM nurse_applications AS n
+    JOIN accounts AS a ON a.id=n.account_id
+    LEFT JOIN owner_access AS o ON o.account_id=a.id
+    WHERE (?1='' OR n.status=?1) AND (
+      ?2='' OR instr(lower(n.name),?2)>0 OR instr(lower(n.area),?2)>0 OR
+      instr(lower(n.qualification),?2)>0 OR instr(lower(n.specialties),?2)>0 OR instr(a.email,?2)>0
+    )
+  `;
+  const count = await db.prepare(`SELECT COUNT(*) AS total ${criteria}`).bind(status, search).first<number>("total") ?? 0;
+  const pages = Math.max(1, Math.ceil(count / nurseApplicationPageSize));
+  const page = Number.isSafeInteger(requestedPage) ? Math.min(Math.max(1, requestedPage), pages) : 1;
+  const rows = await all<AdminNurseApplication>(`
+    SELECT n.*,a.email,CASE WHEN o.account_id IS NOT NULL THEN 'admin' ELSE a.role END AS role
+    ${criteria}
+    ORDER BY CASE n.status WHEN 'Pending' THEN 0 WHEN 'Approved' THEN 1 ELSE 2 END,
+      n.updated_at DESC,n.account_id
+    LIMIT ?3 OFFSET ?4
+  `, status, search, nurseApplicationPageSize, (page - 1) * nurseApplicationPageSize);
+  return { rows, count, page, pages };
 }
 
 export async function agencyCounts() {

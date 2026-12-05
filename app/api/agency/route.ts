@@ -1,6 +1,7 @@
 import { getChatGPTUser } from "@/app/chatgpt-auth";
-import { agencyCounts, accountFor, all, db, hasOwner, ownerSetupCode, recordsFor, reviewsFor } from "@/lib/agency-server";
+import { agencyCounts, accountFor, all, db, hasOwner, nurseApplicationFor, nurseApplicationList, ownerSetupCode, recordsFor, reviewsFor } from "@/lib/agency-server";
 import { modules, requestStatuses, reviewQuestions, reviewStatuses, services, timingOptions, type AccountRow, type Field, type RequestRow } from "@/lib/agency";
+import { nurseAvailability } from "@/lib/nurse-applications";
 
 export const dynamic = "force-dynamic";
 
@@ -37,6 +38,22 @@ function choice(body: Input, key: string, label: string, options: readonly strin
   return value;
 }
 
+function phoneNumber(body: Input) {
+  const value = field(body, "phone", "phone number", 22);
+  const phone = value.replace(/[\s()-]/g, "").replace(/^0(?=3\d{9}$)/, "+92").replace(/^92(?=3\d{9}$)/, "+92");
+  if (!/^\+?\d{7,15}$/.test(phone)) throw new Invalid("Enter a valid phone number.");
+  return phone;
+}
+
+function integer(body: Input, key: string, label: string, minimum: number, maximum: number) {
+  const value = body[key];
+  const number = typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value) : value;
+  if (typeof number !== "number" || !Number.isSafeInteger(number) || number < minimum || number > maximum) {
+    throw new Invalid(`Enter a valid ${label.toLowerCase()}.`);
+  }
+  return number;
+}
+
 function formField(body: Input, config: Field) {
   const value = field(body, config.key, config.label, config.type === "textarea" ? 2500 : 180, config.optional);
   if (!value) return "";
@@ -64,7 +81,8 @@ function requireAccount(account: AccountRow | null) {
 export async function GET(request: Request) {
   try {
     const account = requireAccount(await currentAccount());
-    const section = new URL(request.url).searchParams.get("section");
+    const params = new URL(request.url).searchParams;
+    const section = params.get("section");
     if (section === "self") {
       return json({ account, canSetUp: Boolean(ownerSetupCode) && account.role !== "admin" && !(await hasOwner()) });
     }
@@ -72,6 +90,9 @@ export async function GET(request: Request) {
       return json({ rows: await all<RequestRow>("SELECT id,name,phone,area,service,timing,status,created_at FROM care_requests WHERE account_id=? ORDER BY created_at DESC", account.id) });
     }
     if (section === "my-reviews" && account.role === "client") return json({ rows: await reviewsFor(account.id) });
+    if (section === "my-nurse-profile" && account.role !== "admin") {
+      return json({ profile: await nurseApplicationFor(account.id) });
+    }
     if (section === "my-shifts" && account.role === "staff") {
       return json({ rows: await all(`
         SELECT id, status,
@@ -82,6 +103,7 @@ export async function GET(request: Request) {
       `, account.email) });
     }
     requireAdmin(account);
+    if (section === "nurse-applications") return json(await nurseApplicationList(params));
     if (section === "overview") return json({ counts: await agencyCounts() });
     if (section === "requests") return json({ rows: await all<RequestRow>("SELECT id,name,phone,area,service,timing,status,internal_note,created_at FROM care_requests ORDER BY created_at DESC") });
     if (section === "reviews") return json({ rows: await reviewsFor() });
@@ -99,9 +121,7 @@ export async function GET(request: Request) {
 async function requestCare(body: Input, account: AccountRow | null) {
   const id = crypto.randomUUID();
   const name = field(body, "name", "name", 100);
-  const rawPhone = field(body, "phone", "phone number", 22);
-  const phone = rawPhone.replace(/[\s()-]/g, "").replace(/^0(?=3\d{9}$)/, "+92").replace(/^92(?=3\d{9}$)/, "+92");
-  if (!/^\+?\d{7,15}$/.test(phone)) throw new Invalid("Enter a valid phone number.");
+  const phone = phoneNumber(body);
   const area = field(body, "area", "area", 100);
   const service = choice(body, "service", "service", services.map(option => option.name));
   const timing = choice(body, "timing", "timing", timingOptions);
@@ -151,8 +171,60 @@ async function claimOwner(body: Input, account: AccountRow) {
   return json({ ok: true });
 }
 
+async function submitNurseApplication(body: Input, account: AccountRow) {
+  if (account.role === "admin") throw new Invalid("Use a nurse account to submit an application.", 403);
+  const name = field(body, "name", "full name", 100);
+  const phone = phoneNumber(body);
+  const area = field(body, "area", "area", 100);
+  const qualification = field(body, "qualification", "qualification", 120);
+  const experience = integer(body, "experience", "number of years of experience", 0, 65);
+  const specialties = field(body, "specialties", "specialties", 240, true);
+  const registration = field(body, "registration", "nursing registration number", 100, true);
+  const availability = choice(body, "availability", "availability", nurseAvailability);
+  const remarks = field(body, "remarks", "additional notes", 1500, true);
+  const revision = integer(body, "revision", "application revision", 0, Number.MAX_SAFE_INTEGER);
+  const fields = [name, phone, area, qualification, experience, specialties, registration, availability, remarks];
+  const result = revision === 0
+    ? await db.prepare(`
+      INSERT INTO nurse_applications(account_id,name,phone,area,qualification,experience,specialties,registration,availability,remarks)
+      VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(account_id) DO NOTHING
+    `).bind(account.id, ...fields).run()
+    : await db.prepare(`
+      UPDATE nurse_applications SET name=?,phone=?,area=?,qualification=?,experience=?,specialties=?,
+        registration=?,availability=?,remarks=?,status='Pending',revision=revision+1,updated_at=CURRENT_TIMESTAMP
+      WHERE account_id=? AND revision=? AND status IN ('Pending','Declined')
+    `).bind(...fields, account.id, revision).run();
+  if (!result.meta.changes) throw new Invalid("This application has changed. Reload it to see the latest status.", 409);
+  return json({ profile: await nurseApplicationFor(account.id) }, revision ? 200 : 201);
+}
+
+async function reviewNurseApplication(body: Input) {
+  const id = field(body, "id", "account reference", 150);
+  const decision = choice(body, "decision", "review decision", ["note", "approve", "decline"]);
+  const revision = integer(body, "revision", "application revision", 1, Number.MAX_SAFE_INTEGER);
+  const note = field(body, "note", "internal note", 2500, true);
+  const status = decision === "approve" ? "Approved" : decision === "decline" ? "Declined" : null;
+  const update = db.prepare(`
+    UPDATE nurse_applications SET status=COALESCE(?1,status),internal_note=?2,
+      revision=revision+1,updated_at=CURRENT_TIMESTAMP
+    WHERE account_id=?3 AND revision=?4 AND (status<>'Approved' OR ?1 IS NOT 'Declined')
+      AND NOT EXISTS (SELECT 1 FROM owner_access WHERE account_id=?3)
+  `).bind(status, note, id, revision);
+  const results = decision === "approve" ? await db.batch([
+    db.prepare(`
+      UPDATE accounts SET role='staff'
+      WHERE id=?1 AND NOT EXISTS (SELECT 1 FROM owner_access WHERE account_id=?1)
+        AND EXISTS (SELECT 1 FROM nurse_applications WHERE account_id=?1 AND revision=?2)
+    `).bind(id, revision),
+    update,
+  ]) : [await update.run()];
+  if (!results.at(-1)?.meta.changes) throw new Invalid("This application has changed. Close it and open the latest application.", 409);
+  return json({ ok: true });
+}
+
 async function saveAdmin(body: Input) {
   const action = body.action;
+  if (action === "review-nurse-application") return reviewNurseApplication(body);
   const id = field(body, "id", "record reference", 100, action === "record");
   if (action === "request-status" || action === "review-status") {
     const status = choice(body, "status", "status", action === "request-status" ? requestStatuses : reviewStatuses);
@@ -201,6 +273,7 @@ export async function POST(request: Request) {
     if (body.action === "request") return await requestCare(body, account);
     const signedIn = requireAccount(account);
     if (body.action === "review") return await saveReview(body, signedIn);
+    if (body.action === "apply-as-nurse") return await submitNurseApplication(body, signedIn);
     if (body.action === "claim-owner") return await claimOwner(body, signedIn);
     requireAdmin(signedIn);
     return await saveAdmin(body);

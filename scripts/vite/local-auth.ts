@@ -2,11 +2,9 @@
 // See sites-vite-plugin.LICENSE for the upstream MIT license.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
+import { localPreviewAccounts } from "../../lib/local-preview";
 import { removeHeader } from "./sites-vite-plugin";
 
-const localUserId = "local_seedy";
-const localEmail = "seedy@sites.test";
-const localFullName = "Seedy";
 const localCookieName = "__sites_local_auth";
 const localHosts = new Set(["localhost", "127.0.0.1", "::1"]);
 const localAddresses = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
@@ -23,7 +21,7 @@ export function localAuth(): Plugin {
     configureServer(server) {
       const secure = Boolean(server.config.server.https);
 
-      server.config.logger.info(`Sites local sign-in: ${localEmail}`);
+      server.config.logger.info("Local test sign-in: administrator, nurse and family");
       server.middlewares.use((request, response, next) => {
         for (const name of Object.keys(request.headers)) {
           if (name.startsWith("oai-authenticated-user-")) {
@@ -85,13 +83,16 @@ export function localAuth(): Plugin {
         const signIn = url.pathname === "/signin-with-chatgpt";
         const signOut = url.pathname === "/signout-with-chatgpt";
         if (!signIn && !signOut) {
-          if (signInCookies.length === 1 && signInCookies[0] === "1") {
-            setHeader(request, "oai-authenticated-user-id", localUserId);
-            setHeader(request, "oai-authenticated-user-email", localEmail);
+          // Preserve the account used by sessions created before account selection.
+          const session = signInCookies[0] === "1" ? "administrator" : signInCookies[0];
+          const account = localPreviewAccounts.find(item => item.key === session);
+          if (signInCookies.length === 1 && account) {
+            setHeader(request, "oai-authenticated-user-id", account.id);
+            setHeader(request, "oai-authenticated-user-email", account.email);
             setHeader(
               request,
               "oai-authenticated-user-full-name",
-              localFullName,
+              encodeURIComponent(account.name),
             );
             setHeader(
               request,
@@ -135,6 +136,13 @@ export function localAuth(): Plugin {
           return;
         }
 
+        const key = url.searchParams.get("local_account") ?? "administrator";
+        const account = localPreviewAccounts.find(item => item.key === key);
+        if (signIn && !account) {
+          respond(response, 400);
+          return;
+        }
+
         response.statusCode = request.method === "POST" ? 303 : 302;
         response.setHeader("Cache-Control", "private, no-store");
         response.setHeader(
@@ -143,7 +151,7 @@ export function localAuth(): Plugin {
         );
         response.setHeader(
           "Set-Cookie",
-          `${localCookieName}=${signIn ? "1" : ""}; Path=/; ${
+          `${localCookieName}=${signIn ? account?.key ?? "" : ""}; Path=/; ${
             signOut ? "Max-Age=0; " : ""
           }HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`,
         );

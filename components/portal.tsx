@@ -4,7 +4,9 @@ import { CheckCircle2, ChevronDown, CircleAlert, ClipboardList, LogOut, Menu, Pl
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { AgencyIcon } from "@/components/agency-icon";
 import { Brand } from "@/components/brand";
+import { NurseApplicationsPanel, NurseProfilePanel } from "@/components/nurse-applications";
 import { modules, requestStatuses, reviewQuestions, reviewStatuses, type AccountRow, type AgencyRecord, type RequestRow, type ReviewRow } from "@/lib/agency";
+import { readAgency, saveAgency } from "@/lib/agency-client";
 
 type Module = (typeof modules)[number];
 type Counts = { requests: number; reviews: number; accounts: number; records: { id: string; count: number }[] };
@@ -13,7 +15,11 @@ type Row = RequestRow | ReviewRow | AgencyRecord | AccountRow | Shift;
 type Edit = { type: "record"; record?: AgencyRecord } | { type: "request"; record: RequestRow } | { type: "review"; record?: ReviewRow } | { type: "user"; record: AccountRow } | { type: "setup" };
 type Nav = { id: string; name: string; icon: string };
 
-const operational = modules.slice(0, 8);
+const operational = [
+  ...modules.slice(0, 3),
+  { id: "nurse-applications", name: "Nurse applications", icon: "badge" },
+  ...modules.slice(3, 8),
+];
 const financial = modules.slice(8);
 const adminStart = [
   { id: "overview", name: "Overview", icon: "dashboard" },
@@ -23,6 +29,14 @@ const adminStart = [
 const adminEnd = [{ id: "users", name: "Users & access", icon: "shield" }];
 const clientMenu = [{ id: "my-requests", name: "My requests", icon: "clipboard" }, { id: "my-reviews", name: "My reviews", icon: "review" }];
 const staffMenu = [{ id: "my-shifts", name: "My shifts", icon: "calendar" }];
+const nurseProfileNav = { id: "my-nurse-profile", name: "My nurse application", icon: "badge" };
+const descriptions: Record<string, string> = {
+  overview: "Manage care, staffing and agency records.",
+  users: "Choose client or staff access for registered accounts.",
+  "my-requests": "Track care requests you sent while signed in.",
+  "my-reviews": "Send feedback directly to the care team.",
+  "nurse-applications": "Review applications and grant Staff access.",
+};
 
 const dates = new Intl.DateTimeFormat("en-PK", { dateStyle: "medium", timeZone: "Asia/Karachi" });
 function dateLabel(value: string) {
@@ -34,19 +48,6 @@ function badge(value: string) {
   const color = ["Active", "Completed", "Paid", "Reviewed", "Approved", "Resolved", "Reconciled", "Present", "Available", "Admin"].includes(status) ? "green"
     : ["New", "Pending", "Follow-up", "Late", "On hold", "Onboarding"].includes(status) ? "amber" : "plain";
   return <span className={`status status-${color}`}>{status}</span>;
-}
-
-async function read<T>(section: string, signal?: AbortSignal) {
-  const response = await fetch(`/api/agency?section=${encodeURIComponent(section)}`, { cache: "no-store", signal });
-  const data = await response.json() as T & { error?: string };
-  if (!response.ok) throw new Error(data.error || "The portal could not be loaded.");
-  return data;
-}
-
-async function send(body: Record<string, unknown>) {
-  const response = await fetch("/api/agency", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  const data = await response.json() as { error?: string };
-  if (!response.ok) throw new Error(data.error || "Changes could not be saved.");
 }
 
 function PageTable({ columns, rows, message }: { columns: string[]; rows: ReactNode[][]; message: string }) {
@@ -129,7 +130,7 @@ function Editor({ edit, module, admin, close, saved }: { edit: Edit; module?: Mo
     setPending(true);
     setError("");
     try {
-      await send(payload(new FormData(event.currentTarget)));
+      await saveAgency(payload(new FormData(event.currentTarget)));
       saved(edit.type === "review" && !edit.record ? "Review submitted." : edit.type === "setup" ? "Administrator access activated." : "Changes saved.");
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Please try again.");
@@ -165,7 +166,7 @@ function Editor({ edit, module, admin, close, saved }: { edit: Edit; module?: Mo
   </dialog>;
 }
 
-export function Portal({ signOut }: { signOut: string }) {
+export function Portal({ signOut, localAccount, joinNursingTeam }: { signOut: string; localAccount?: "administrator" | "nurse" | "family"; joinNursingTeam: boolean }) {
   const [account, setAccount] = useState<AccountRow>();
   const [canSetUp, setCanSetUp] = useState(false);
   const [section, setSection] = useState("");
@@ -182,18 +183,22 @@ export function Portal({ signOut }: { signOut: string }) {
 
   useEffect(() => {
     const controller = new AbortController();
-    read<{ account: AccountRow; canSetUp: boolean }>("self", controller.signal).then(data => {
+    readAgency<{ account: AccountRow; canSetUp: boolean }>("self", controller.signal).then(data => {
       setAccount(data.account);
       setCanSetUp(data.canSetUp);
-      setSection(current => current || (data.account.role === "admin" ? "overview" : data.account.role === "staff" ? "my-shifts" : "my-requests"));
+      const role = data.account.role;
+      let firstSection = role === "staff" ? "my-shifts" : "my-requests";
+      if (role === "admin") firstSection = "overview";
+      else if (joinNursingTeam || (localAccount === "nurse" && role === "client")) firstSection = "my-nurse-profile";
+      setSection(current => current || firstSection);
     }).catch(failure => { if (!controller.signal.aborted) { setError(failure.message); setLoading(false); } });
     return () => controller.abort();
-  }, []);
+  }, [joinNursingTeam, localAccount]);
 
   useEffect(() => {
-    if (!section) return;
+    if (!section || section === "my-nurse-profile" || section === "nurse-applications") return;
     const controller = new AbortController();
-    read<{ rows?: Row[]; counts?: Counts }>(section, controller.signal).then(data => {
+    readAgency<{ rows?: Row[]; counts?: Counts }>(section, controller.signal).then(data => {
       setRows(data.rows ?? []);
       setCounts(data.counts);
       setLoading(false);
@@ -217,7 +222,7 @@ export function Portal({ signOut }: { signOut: string }) {
     setError("");
     if (edit?.type === "setup") {
       try {
-        const data = await read<{ account: AccountRow }>("self");
+        const data = await readAgency<{ account: AccountRow }>("self");
         setAccount(data.account);
         setCanSetUp(false);
         choose("overview");
@@ -228,7 +233,7 @@ export function Portal({ signOut }: { signOut: string }) {
 
   const admin = account?.role === "admin";
   const module = modules.find(item => item.id === section);
-  const title = [...adminStart, ...adminEnd, ...clientMenu, ...staffMenu].find(item => item.id === section)?.name ?? module?.name ?? "Care portal";
+  const title = [...adminStart, ...operational, ...financial, ...adminEnd, ...clientMenu, ...staffMenu, nurseProfileNav].find(item => item.id === section)?.name ?? "Care portal";
   const filtered = rows.filter(row => JSON.stringify(row).toLowerCase().includes(search.toLowerCase().trim()));
   const roleLabel = admin ? "Administration" : account?.role === "staff" ? "Staff portal" : "Client portal";
 
@@ -268,20 +273,29 @@ export function Portal({ signOut }: { signOut: string }) {
           <button className="finance-toggle" onClick={() => setFinance(!finance)} aria-expanded={finance}><AgencyIcon name="wallet" size={18} /> Finance<ChevronDown size={15} aria-hidden /></button>
           {finance && <NavGroup title="Finance records" items={financial} section={section} choose={choose} />}
           <NavGroup title="Administration" items={adminEnd} section={section} choose={choose} />
-        </> : account && <NavGroup title={roleLabel} items={account.role === "staff" ? staffMenu : clientMenu} section={section} choose={choose} />}
-        {canSetUp && <button className="button button-light setup-button" onClick={() => setEdit({ type: "setup" })}>Administrator setup</button>}
+        </> : account && <>
+          <NavGroup title={roleLabel} items={account.role === "staff" ? staffMenu : clientMenu} section={section} choose={choose} />
+          <NavGroup title="Nursing team" items={[nurseProfileNav]} section={section} choose={choose} />
+        </>}
+        {canSetUp && !localAccount && <button className="button button-light setup-button" onClick={() => setEdit({ type: "setup" })}>Administrator setup</button>}
       </aside>
       <main className="portal-main" id="portal-content">
         <div className="portal-heading"><div><p className="eyebrow">{account ? roleLabel.toUpperCase() : "HEALTH CARE STATION"}</p><h1>{title}</h1>
-          <p>{module?.description ?? (section === "overview" ? "Manage care, staffing and agency records." : section === "users" ? "Choose client or staff access for registered accounts." : section === "my-requests" ? "Track care requests you sent while signed in." : section === "my-reviews" ? "Send feedback directly to the care team." : "")}</p>
+          <p>{module?.description ?? descriptions[section]}</p>
         </div><div className="portal-actions">
           {module && <><a className="button button-light" href={`/api/agency/export?module=${module.id}`}>Export CSV</a><button className="button button-primary" onClick={() => setEdit({ type: "record" })}><Plus size={17} aria-hidden /> Add {module.item}</button></>}
           {section === "my-requests" && <a className="button button-primary" href="/#request"><Plus size={17} aria-hidden /> Request care</a>}
           {section === "my-reviews" && <button className="button button-primary" onClick={() => setEdit({ type: "review" })}><Plus size={17} aria-hidden /> Write a review</button>}
         </div></div>
+        {canSetUp && localAccount === "administrator" && <div className="portal-card setup-panel">
+          <div><h2>Activate the test administrator</h2><p>Enter the one-time code from your local .dev.vars file.</p></div>
+          <button className="button button-primary" onClick={() => setEdit({ type: "setup" })}>Administrator setup</button>
+        </div>}
         {notice && <p className="portal-notice" role="status"><CheckCircle2 size={17} aria-hidden />{notice}</p>}
         {error && <p className="form-error" role="alert"><CircleAlert size={16} aria-hidden /> {error}</p>}
-        {loading ? <p className="loading" role="status">Loading care portal…</p> : !error && (section === "overview" && counts ? <Dashboard counts={counts} choose={choose} /> : section && <div className="portal-card">
+        {section === "my-nurse-profile" && account && !admin ? <NurseProfilePanel email={account.email} name={account.name} />
+        : section === "nurse-applications" && admin ? <NurseApplicationsPanel />
+        : loading ? <p className="loading" role="status">Loading care portal…</p> : !error && (section === "overview" && counts ? <Dashboard counts={counts} choose={choose} /> : section && <div className="portal-card">
           <div className="table-tools"><label className="search-input"><span className="sr-only">Search {title}</span><Search size={17} aria-hidden /><input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search records" /></label><span>{filtered.length} {filtered.length === 1 ? "record" : "records"}</span></div>
           {table()}
         </div>)}
