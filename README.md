@@ -12,6 +12,7 @@ npm run build
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0000_agency.sql
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0001_nurse_applications.sql
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0002_care_delivery.sql
+node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0003_nurse_documents.sql
 npm run dev
 ```
 
@@ -42,7 +43,12 @@ The portal records payments already made and shares quotes, attendance, and invo
 
 The owner signs in through ChatGPT, opens the care portal and enters the one-time setup code under **Administrator setup**. Set the code through the Sites runtime secret `HCS_OWNER_SETUP_CODE`. Once owner access is claimed, the code cannot be reused.
 
-Nurses apply through **Apply as a nurse** on the home page or from **My nurse application** in the portal. The administrator sees searchable application cards under **Nurse applications** and can approve an application to grant Staff access. Applications are visible only to the applicant and the administrator. Internal review notes are visible only to the administrator. Schedule approved nurses using their verified portal email.
+Nurses apply through **For nurses** on the home page or from **My nurse application** in the portal. The application walks through contact details, professional experience, documents and final review. Applicants can add a photo, nursing certificate or diploma, PNMC card, and optional front and back CNIC copies. Each upload can be up to 4 MB. Uploads are stored in the private R2 binding and linked to the application in D1.
+
+The administrator sees searchable application cards under **Nurse applications**, can download and review supporting documents, and can approve an application to grant Staff access. Applications and their files are available to the applicant and the administrator. Internal review notes are visible only to the administrator. Applicants can replace documents marked **Needs replacement**, including after their application has been approved. Schedule approved nurses using their verified portal email.
+
+- The review screen links to PNMC's professional register for checking current registration. An uploaded licence or CNIC copy is supporting evidence for a manual review. [PNMC nursing register](https://online.pnmc.gov.pk/track/nursing-professional) · [NADRA identity verification services](https://www.nadra.gov.pk/verification)
+- Files use permitted extensions and signature checks, size limits, generated storage keys and authenticated downloads. Certificate and identity files are delivered as downloads. The test environment should use sample files without real identity information. [OWASP file upload guidance](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html)
 
 Clients can see care requests they submitted while signed in and their own reviews. Administrators handle guest requests from the Care requests register. Staff can see their own shift summaries. The server checks access for each protected operation and export. The finance workspace provides manual registers and CSV exports for agency records.
 

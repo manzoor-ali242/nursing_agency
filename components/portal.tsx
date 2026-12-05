@@ -6,7 +6,8 @@ import { AgencyIcon } from "@/components/agency-icon";
 import { Brand } from "@/components/brand";
 import { CareInvoicesBoard,ServiceFeesBoard } from "@/components/care-billing";
 import { AttendanceBoard,StaffCareShifts } from "@/components/care-shifts";
-import { NurseApplicationsPanel, NurseProfilePanel } from "@/components/nurse-applications";
+import { NurseApplicationsPanel } from "@/components/nurse-applications";
+import { NurseProfilePanel } from "@/components/nurse-profile-panel";
 import { modules, requestStatuses, reviewQuestions, reviewStatuses, type AccountRow, type AgencyRecord, type RequestRow, type ReviewRow } from "@/lib/agency";
 import { readAgency, saveAgency } from "@/lib/agency-client";
 

@@ -1,10 +1,12 @@
 "use client";
 
-import { ChevronLeft, ChevronRight, ClipboardList, MapPin, Search, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, ClipboardList, FileText, IdCard, MapPin, Search, ShieldCheck, X } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AgencyIcon } from "@/components/agency-icon";
+import { DocumentStatus } from "@/components/nurse-profile-panel";
 import { readAgency, saveAgency } from "@/lib/agency-client";
-import { nurseApplicationStatuses, nurseAvailability, type AdminNurseApplication, type NurseApplication, type NurseApplicationList, type NurseApplicationStatus } from "@/lib/nurse-applications";
+import { nurseApplicationStatuses,nurseDocumentSlots,nurseDocumentStatuses,nurseDocumentUrl,pnmcRegisterUrl,
+  type AdminNurseApplication,type NurseApplicationList,type NurseApplicationStatus,type NurseDocument,type NurseDocumentStatus } from "@/lib/nurse-applications";
 
 const statusColor: Record<NurseApplicationStatus, string> = { Pending: "amber", Approved: "green", Declined: "red" };
 const dateFormat = new Intl.DateTimeFormat("en-PK", { dateStyle: "medium", timeZone: "Asia/Karachi" });
@@ -13,86 +15,71 @@ function Status({ value }: { value: NurseApplicationStatus }) {
   return <span className={`status status-${statusColor[value]}`}>{value}</span>;
 }
 
-export function NurseProfilePanel({ email, name }: { email: string; name: string }) {
-  const [profile, setProfile] = useState<NurseApplication | null>();
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState("");
-  const [saveError, setSaveError] = useState("");
-  const [notice, setNotice] = useState("");
-  const [busy, setBusy] = useState(false);
+function NurseReviewDocuments({ accountId }: { accountId:string }) {
+  const [documents,setDocuments] = useState<NurseDocument[]>();
+  const [error,setError] = useState("");
+  const [pending,setPending] = useState("");
   const [refresh, setRefresh] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
-    readAgency<{ profile: NurseApplication | null }>("my-nurse-profile", controller.signal).then(data => {
-      setProfile(data.profile);
-      setLoading(false);
+    fetch("/api/nurse-documents?account="+encodeURIComponent(accountId),{ cache:"no-store",signal:controller.signal }).then(async response => {
+      const result = await response.json() as { documents:NurseDocument[];error?:string };
+      if (!response.ok) throw new Error(result.error ?? "The documents could not be loaded.");
+      setDocuments(result.documents);
     }).catch(error => {
-      if (!controller.signal.aborted) {
-        setLoadError(error.message);
-        setLoading(false);
-      }
+      if (!controller.signal.aborted) setError(error.message);
     });
     return () => controller.abort();
-  }, [refresh]);
+  }, [accountId,refresh]);
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (busy) return;
-    const fields = Object.fromEntries(new FormData(event.currentTarget));
-    setBusy(true);
-    setNotice("");
-    setSaveError("");
+  async function mark(document:NurseDocument,status:NurseDocumentStatus) {
+    setPending(document.id);
+    setError("");
     try {
-      const result = await saveAgency<{ profile: NurseApplication }>({ action: "apply-as-nurse", ...fields, revision: profile?.revision ?? 0 });
-      setProfile(result.profile);
-      setNotice("Your nursing application was sent to the agency.");
+      const response = await fetch("/api/nurse-documents",{
+        method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({ action:"review",id:document.id,status }),
+      });
+      const result = await response.json() as { error?:string };
+      if (!response.ok) throw new Error(result.error ?? "The review status could not be saved.");
+      setDocuments(current => current?.map(row => row.id === document.id ? { ...row,status } : row));
     } catch (error) {
-      setSaveError(error instanceof Error ? error.message : "The application could not be saved.");
+      setError(error instanceof Error ? error.message : "The review status could not be saved.");
     } finally {
-      setBusy(false);
+      setPending("");
     }
   }
 
   function reload() {
-    setLoading(true);
-    setSaveError("");
-    setLoadError("");
+    setDocuments(undefined);
+    setError("");
     setRefresh(value => value + 1);
   }
 
-  if (loading) return <p className="loading" role="status">Loading your nursing application…</p>;
-  if (loadError) return <div className="panel-error"><p className="form-error" role="alert">{loadError}</p><button className="button button-light" onClick={reload}>Load again</button></div>;
-  const approved = profile?.status === "Approved";
-
-  return <>
-    {notice && <p className="portal-notice" role="status">{notice}</p>}
-    {profile && <div className="portal-card application-status">
-      <Status value={profile.status} />
-      <p>{approved ? "The agency approved your application." : profile.status === "Declined" ? "You can update your details and apply again." : "An administrator will review your details and activate Staff access if approved."}</p>
-    </div>}
-    <form className="portal-card nurse-profile-form" onSubmit={submit} key={profile?.revision ?? 0}>
-      <h2>Professional details</h2>
-      <p className="muted">The agency administrator uses this information to review your application.</p>
-      <fieldset disabled={approved} className="nurse-profile-fields">
-        <legend className="sr-only">Nursing profile</legend>
-        <div className="fields-grid">
-          <label>Full name<input name="name" autoComplete="name" defaultValue={profile?.name ?? name} required maxLength={100} /></label>
-          <label>Sign-in email<input value={email} type="email" readOnly /></label>
-          <label>Phone number<input name="phone" type="tel" autoComplete="tel" defaultValue={profile?.phone} placeholder="03XX XXXXXXX" required maxLength={22} /></label>
-          <label>Karachi area<input name="area" autoComplete="address-level3" defaultValue={profile?.area} placeholder="e.g. Korangi" required maxLength={100} /></label>
-          <label>Nursing qualification<input name="qualification" defaultValue={profile?.qualification} placeholder="e.g. RN or BSN" required maxLength={120} /></label>
-          <label>Years of experience<input name="experience" type="number" defaultValue={profile?.experience} min={0} max={65} step={1} required /></label>
-          <label>Shift availability<select name="availability" defaultValue={profile?.availability ?? ""} required><option value="" disabled>Select availability</option>{nurseAvailability.map(option => <option key={option}>{option}</option>)}</select></label>
-          <label>Nursing registration number (optional)<input name="registration" defaultValue={profile?.registration} maxLength={100} /></label>
+  return <section className="nurse-review-documents">
+    <div className="nurse-documents-heading"><h3>Private documents</h3><a className="text-link" href={pnmcRegisterUrl} target="_blank" rel="noopener noreferrer">Open official PNMC register</a></div>
+    <p className="muted">Check current registration in the official register when reviewing nursing credentials.</p>
+    {error && <div className="panel-error"><p className="form-error" role="alert">{error}</p><button type="button" className="button button-light" onClick={reload}>Reload documents</button></div>}
+    {!documents && !error && <p className="loading" role="status">Loading supporting documents…</p>}
+    {documents?.length === 0 && <p className="muted">The applicant has not added any files.</p>}
+    {documents && nurseDocumentSlots.map(slot => {
+      const document = documents.find(item => item.kind === slot.kind);
+      if (!document) return null;
+      const Icon = slot.kind.startsWith("cnic") ? IdCard : FileText;
+      return <div className="nurse-upload-slot" key={document.id}>
+        <div className="nurse-upload-symbol">{slot.imageOnly ? <img src={nurseDocumentUrl(document.id)} width={56} height={56} alt="Applicant portrait" /> : <Icon size={21} aria-hidden />}</div>
+        <div className="nurse-upload-info"><h4>{slot.label}</h4>
+          <div className="nurse-document-meta"><DocumentStatus status={document.status} /><a className="text-link" href={nurseDocumentUrl(document.id)} download={slot.imageOnly || undefined}>Download<span className="sr-only"> {slot.label}</span></a></div>
         </div>
-        <label>Specialties (optional)<input name="specialties" defaultValue={profile?.specialties} placeholder="e.g. post-operative care, elderly care" maxLength={240} /></label>
-        <label>Notes for the administrator (optional)<textarea name="remarks" defaultValue={profile?.remarks} maxLength={1500} /></label>
-      </fieldset>
-      {saveError && <div className="panel-error"><p className="form-error" role="alert">{saveError}</p><button className="button button-light" type="button" onClick={reload}>Reload application</button></div>}
-      {!approved && <button className="button button-primary" disabled={busy}>{busy ? "Saving…" : profile?.status === "Pending" ? "Update application" : profile ? "Resubmit application" : "Submit application"}</button>}
-    </form>
-  </>;
+        <label className="nurse-document-review"><span className="sr-only">Review status for {slot.label}</span>
+          <select value={document.status} disabled={Boolean(pending)} onChange={event => void mark(document,event.target.value as NurseDocumentStatus)}>
+            {nurseDocumentStatuses.map(status => <option key={status}>{status}</option>)}
+          </select>
+        </label>
+      </div>;
+    })}
+  </section>;
 }
 
 function NurseReviewDialog({ application, close, saved, refresh }: {
@@ -141,6 +128,7 @@ function NurseReviewDialog({ application, close, saved, refresh }: {
         <div><dt>Submitted</dt><dd>{dateFormat.format(new Date(application.submitted_at.replace(" ", "T") + "Z"))}</dd></div>
       </dl>
       {application.remarks && <p className="nurse-remarks"><strong>Applicant notes</strong><br />{application.remarks}</p>}
+      <NurseReviewDocuments accountId={application.account_id} />
       {application.role !== "admin" && <>
         <label>Private admin note<textarea name="note" defaultValue={application.internal_note} maxLength={2500} /></label>
         {error && <div className="panel-error"><p className="form-error" role="alert">{error}</p><button className="button button-light" type="button" onClick={refresh}>Reload applications</button></div>}
@@ -200,10 +188,11 @@ export function NurseApplicationsPanel() {
       <span className="icon-tile"><ClipboardList size={23} aria-hidden /></span><p>{search || status ? "No applications match these filters." : "New nursing applications will appear here."}</p>
     </div> : <>
       <ul className="nurse-grid">{list.rows.map(application => <li className="portal-card nurse-card" key={application.account_id}>
-        <div className="nurse-card-top"><span className="icon-tile"><AgencyIcon name="badge" size={21} /></span><Status value={application.status} /></div>
+        <div className="nurse-card-top">{application.photo_id ? <img className="nurse-card-photo" src={nurseDocumentUrl(application.photo_id)} width={45} height={45} loading="lazy" alt="" /> : <span className="icon-tile"><AgencyIcon name="badge" size={21} /></span>}<Status value={application.status} /></div>
         <h2>{application.name}</h2>
         <p>{application.qualification} · {application.experience} {application.experience === 1 ? "year" : "years"} of experience</p>
         <span className="nurse-area"><MapPin size={15} aria-hidden />{application.area}</span>
+        <span className="nurse-document-count"><ShieldCheck size={15} aria-hidden />{application.document_count} {application.document_count === 1 ? "file" : "files"}</span>
         <button className="button button-light" type="button" onClick={() => { setNotice(""); setSelected(application); }}>View application <span className="sr-only">for {application.name}</span></button>
       </li>)}</ul>
       {list.pages > 1 && <nav className="nurse-pagination" aria-label="Application pages">

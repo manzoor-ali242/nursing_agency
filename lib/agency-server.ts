@@ -71,7 +71,11 @@ export async function nurseApplicationList(params: URLSearchParams): Promise<Nur
   const pages = Math.max(1, Math.ceil(count / nurseApplicationPageSize));
   const page = Number.isSafeInteger(requestedPage) ? Math.min(Math.max(1, requestedPage), pages) : 1;
   const rows = await all<AdminNurseApplication>(`
-    SELECT n.*,a.email,CASE WHEN o.account_id IS NOT NULL THEN 'admin' ELSE a.role END AS role
+    SELECT n.account_id,n.name,n.phone,n.area,n.qualification,n.experience,n.specialties,n.registration,
+      n.availability,n.remarks,n.status,n.internal_note,n.revision,n.submitted_at,n.updated_at,
+      a.email,CASE WHEN o.account_id IS NOT NULL THEN 'admin' ELSE a.role END AS role,
+      (SELECT COUNT(*) FROM nurse_documents d WHERE d.account_id=n.account_id) AS document_count,
+      (SELECT d.id FROM nurse_documents d WHERE d.account_id=n.account_id AND d.kind='photo') AS photo_id
     ${criteria}
     ORDER BY CASE n.status WHEN 'Pending' THEN 0 WHEN 'Approved' THEN 1 ELSE 2 END,
       n.updated_at DESC,n.account_id

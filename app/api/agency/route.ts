@@ -1,7 +1,7 @@
 import { getChatGPTUser } from "@/app/chatgpt-auth";
 import { agencyCounts, accountFor, all, db, hasOwner, nurseApplicationFor, nurseApplicationList, ownerSetupCode, recordsFor, reviewsFor } from "@/lib/agency-server";
 import { modules, requestStatuses, reviewQuestions, reviewStatuses, services, timingOptions, type AccountRow, type Field, type RequestRow } from "@/lib/agency";
-import { nurseAvailability } from "@/lib/nurse-applications";
+import { NurseDocumentError, saveNurseApplication } from "@/lib/nurse-documents-server";
 
 export const dynamic = "force-dynamic";
 
@@ -14,7 +14,7 @@ function json(body: unknown, status = 200) {
 }
 
 function failure(error: unknown) {
-  if (error instanceof Invalid) return json({ error: error.message }, error.status);
+  if (error instanceof Invalid || error instanceof NurseDocumentError) return json({ error: error.message }, error.status);
   console.error("Agency request failed", error instanceof Error ? error.name : "Unknown error");
   return json({ error: "The care portal is temporarily unavailable. Please try again." }, 503);
 }
@@ -171,33 +171,6 @@ async function claimOwner(body: Input, account: AccountRow) {
   return json({ ok: true });
 }
 
-async function submitNurseApplication(body: Input, account: AccountRow) {
-  if (account.role === "admin") throw new Invalid("Use a nurse account to submit an application.", 403);
-  const name = field(body, "name", "full name", 100);
-  const phone = phoneNumber(body);
-  const area = field(body, "area", "area", 100);
-  const qualification = field(body, "qualification", "qualification", 120);
-  const experience = integer(body, "experience", "number of years of experience", 0, 65);
-  const specialties = field(body, "specialties", "specialties", 240, true);
-  const registration = field(body, "registration", "nursing registration number", 100, true);
-  const availability = choice(body, "availability", "availability", nurseAvailability);
-  const remarks = field(body, "remarks", "additional notes", 1500, true);
-  const revision = integer(body, "revision", "application revision", 0, Number.MAX_SAFE_INTEGER);
-  const fields = [name, phone, area, qualification, experience, specialties, registration, availability, remarks];
-  const result = revision === 0
-    ? await db.prepare(`
-      INSERT INTO nurse_applications(account_id,name,phone,area,qualification,experience,specialties,registration,availability,remarks)
-      VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(account_id) DO NOTHING
-    `).bind(account.id, ...fields).run()
-    : await db.prepare(`
-      UPDATE nurse_applications SET name=?,phone=?,area=?,qualification=?,experience=?,specialties=?,
-        registration=?,availability=?,remarks=?,status='Pending',revision=revision+1,updated_at=CURRENT_TIMESTAMP
-      WHERE account_id=? AND revision=? AND status IN ('Pending','Declined')
-    `).bind(...fields, account.id, revision).run();
-  if (!result.meta.changes) throw new Invalid("This application has changed. Reload it to see the latest status.", 409);
-  return json({ profile: await nurseApplicationFor(account.id) }, revision ? 200 : 201);
-}
-
 async function reviewNurseApplication(body: Input) {
   const id = field(body, "id", "account reference", 150);
   const decision = choice(body, "decision", "review decision", ["note", "approve", "decline"]);
@@ -273,7 +246,10 @@ export async function POST(request: Request) {
     if (body.action === "request") return await requestCare(body, account);
     const signedIn = requireAccount(account);
     if (body.action === "review") return await saveReview(body, signedIn);
-    if (body.action === "apply-as-nurse") return await submitNurseApplication(body, signedIn);
+    if (body.action === "apply-as-nurse") {
+      const { profile } = await saveNurseApplication(body,signedIn);
+      return json({ profile },profile?.revision === 1 ? 201 : 200);
+    }
     if (body.action === "claim-owner") return await claimOwner(body, signedIn);
     requireAdmin(signedIn);
     return await saveAdmin(body);

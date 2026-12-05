@@ -157,13 +157,58 @@ textarea{min-height:100px;resize:vertical}
 .portal-actions{display:flex;gap:7px;flex-wrap:wrap}
 .portal-card,.metric-card{background:#fff;border:1px solid var(--line);box-shadow:var(--shadow);border-radius:14px}
 .setup-panel{padding:15px;margin-bottom:15px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.nurse-profile-form{padding:clamp(16px,2.6vw,26px);max-width:830px;display:grid;gap:14px;justify-items:start}
-.nurse-profile-form h2,.nurse-card h2{font-size:1.25rem;letter-spacing:-.035em}
+.nurse-card h2{font-size:1.25rem;letter-spacing:-.035em}
 .nurse-profile-fields{width:100%;min-inline-size:0;display:grid;gap:13px;padding:0;margin:0;border:0}
 .nurse-profile-fields input:disabled,.nurse-profile-fields textarea:disabled,.nurse-profile-fields select:disabled{color:var(--muted)}
-.application-status{max-width:830px;margin-bottom:14px;padding:13px 16px}
+.application-status{margin-bottom:14px;padding:13px 16px}
 .application-status,.application-meta{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
 .application-status p,.application-meta span:not(.status){color:var(--muted);font-size:.875rem}
+.nurse-wizard-layout{max-width:900px}
+.nurse-wizard{overflow:hidden}
+.nurse-steps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));list-style:none;margin:0;padding:0;border-bottom:1px solid var(--line);background:var(--wash)}
+.nurse-steps li{min-width:0}
+.nurse-steps button{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:70px;padding:9px 5px;background:transparent;border:0;border-bottom:3px solid transparent;color:var(--muted);font-size:.88rem;font-weight:800}
+.nurse-steps button:disabled{cursor:default;opacity:1}
+.nurse-steps button[aria-current]{color:var(--deep);background:#edf8f4;border-bottom-color:var(--brand)}
+.nurse-steps button.step-completed{color:var(--deep)}
+.nurse-step-marker{width:28px;height:28px;display:grid;place-items:center;flex:none;border-radius:50%;border:1px solid #cbded9;background:white;color:var(--muted);font-size:.8rem}
+.nurse-steps button[aria-current] .nurse-step-marker{color:#fff;background:var(--brand);border-color:var(--brand)}
+.nurse-steps .step-completed .nurse-step-marker{border-color:#d0e9e2;background:var(--pale);color:var(--deep)}
+.nurse-step-content{display:grid;gap:17px;padding:clamp(16px,4vw,34px)}
+.nurse-step-heading h2{font-size:clamp(1.5rem,3vw,2.1rem);line-height:1.15;margin:.25rem 0 .35rem}
+.nurse-step-heading h2:focus{outline:none}
+.nurse-step-heading>p:last-child{color:var(--muted);font-size:.94rem}
+.nurse-wizard-footer{padding:15px clamp(16px,4vw,34px);border-top:1px solid var(--line);background:var(--wash);display:flex;justify-content:flex-end;gap:8px}
+.nurse-wizard-footer>.button:first-child:not(:last-child){margin-right:auto}
+.nurse-privacy-note{display:flex;align-items:flex-start;gap:9px;background:var(--pale);border-radius:10px;padding:12px 14px;color:var(--deep)}
+.nurse-privacy-note svg{flex:none;margin-top:3px}
+.nurse-privacy-note p{color:var(--muted);font-size:.875rem;margin-top:3px}
+.nurse-document-group,.nurse-review-documents{display:grid;gap:8px}
+.nurse-document-group h3,.nurse-review-documents h3,.nurse-review-summary h3{font-size:1.04rem}
+.nurse-upload-slot{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:10px;padding:11px;border:1px solid var(--line);background:#fff;border-radius:10px}
+.nurse-upload-symbol{width:50px;height:50px;display:grid;place-items:center;border-radius:9px;background:var(--pale);color:var(--deep);overflow:hidden;flex:none}
+.nurse-upload-symbol img,.nurse-card-photo{width:100%;height:100%;display:block;object-fit:cover}
+.nurse-card-photo{width:45px;height:45px;border-radius:11px;border:1px solid var(--line)}
+.nurse-upload-info{display:grid;gap:3px;min-width:0}
+.nurse-upload-info h4{font-size:.94rem}
+.nurse-upload-info p,.nurse-document-meta,.nurse-document-count{font-size:.83rem;color:var(--muted)}
+.nurse-file-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nurse-upload-actions{display:grid;justify-items:end;gap:4px}
+.nurse-upload-actions>.button{min-height:34px;padding:6px 9px}
+.nurse-upload-actions>.inline-button{font-size:.78rem}
+.nurse-document-meta,.nurse-document-count{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.nurse-document-review{min-width:126px}
+.nurse-document-review select{font-size:.83rem}
+.nurse-review-summary{display:grid;gap:11px}
+.nurse-review-summary>section{border:1px solid var(--line);border-radius:10px;padding:12px;display:grid;gap:8px}
+.nurse-review-summary header,.nurse-documents-heading{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px}
+.nurse-review-summary .inline-button,.nurse-documents-heading .text-link{font-size:.85rem}
+.nurse-review-summary ul{margin:0;padding:0;list-style:none;font-size:.88rem}
+.nurse-review-summary li{display:flex;justify-content:space-between;align-items:center;gap:6px;padding:7px 0}
+.nurse-review-summary li+li{border-top:1px solid var(--line)}
+.nurse-review-summary li span:last-child{color:var(--muted)}
+.nurse-review-documents{background:var(--wash);border:1px solid var(--line);padding:12px;border-radius:10px}
+.nurse-review-documents>p{font-size:.88rem}
 .panel-error{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .nurse-toolbar{display:flex;flex-wrap:wrap;gap:9px;align-items:center;padding:13px;margin-bottom:14px}
 .nurse-toolbar .search-input{flex:1;width:auto;min-width:min(100%,250px);max-width:430px}
@@ -289,6 +334,12 @@ textarea{min-height:100px;resize:vertical}
   .pricing-section{grid-template-columns:1fr}
   .invoice-address,.care-line-inputs{grid-template-columns:repeat(2,minmax(0,1fr))}
   .care-card-head{flex-wrap:wrap}
+  .nurse-steps button{flex-direction:column;gap:3px;font-size:.75rem}
+  .nurse-steps .nurse-step-marker{width:24px;height:24px}
+  .nurse-upload-slot{grid-template-columns:auto minmax(0,1fr);gap:8px}
+  .nurse-upload-actions,.nurse-document-review{grid-column:2;justify-items:start}
+  .nurse-upload-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+  .nurse-upload-symbol{width:39px;height:39px}
 }
 @media print{
   @page{size:A4;margin:14mm}
