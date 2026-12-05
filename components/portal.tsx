@@ -4,6 +4,8 @@ import { CheckCircle2, ChevronDown, CircleAlert, ClipboardList, LogOut, Menu, Pl
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { AgencyIcon } from "@/components/agency-icon";
 import { Brand } from "@/components/brand";
+import { CareInvoicesBoard,ServiceFeesBoard } from "@/components/care-billing";
+import { AttendanceBoard,StaffCareShifts } from "@/components/care-shifts";
 import { NurseApplicationsPanel, NurseProfilePanel } from "@/components/nurse-applications";
 import { modules, requestStatuses, reviewQuestions, reviewStatuses, type AccountRow, type AgencyRecord, type RequestRow, type ReviewRow } from "@/lib/agency";
 import { readAgency, saveAgency } from "@/lib/agency-client";
@@ -18,16 +20,25 @@ type Nav = { id: string; name: string; icon: string };
 const operational = [
   ...modules.slice(0, 3),
   { id: "nurse-applications", name: "Nurse applications", icon: "badge" },
-  ...modules.slice(3, 8),
+  ...modules.slice(3, 5),
+  { id: "care-attendance", name: "Care attendance", icon: "clock" },
+  ...modules.slice(5, 8),
 ];
-const financial = modules.slice(8);
+const financial = [
+  { id: "service-fees", name: "Service fees", icon: "wallet" },
+  { id: "care-invoices", name: "Care invoices", icon: "receipt" },
+  ...modules.slice(8).map(module => module.id === "invoices" ? { ...module, name: "Manual invoice register" } : module),
+];
 const adminStart = [
   { id: "overview", name: "Overview", icon: "dashboard" },
   { id: "requests", name: "Care requests", icon: "clipboard" },
   { id: "reviews", name: "Client reviews", icon: "review" },
 ];
 const adminEnd = [{ id: "users", name: "Users & access", icon: "shield" }];
-const clientMenu = [{ id: "my-requests", name: "My requests", icon: "clipboard" }, { id: "my-reviews", name: "My reviews", icon: "review" }];
+const clientMenu = [
+  { id: "my-requests", name: "My requests", icon: "clipboard" }, { id: "my-invoices", name: "My invoices", icon: "receipt" },
+  { id: "my-reviews", name: "My reviews", icon: "review" },
+];
 const staffMenu = [{ id: "my-shifts", name: "My shifts", icon: "calendar" }];
 const nurseProfileNav = { id: "my-nurse-profile", name: "My nurse application", icon: "badge" };
 const descriptions: Record<string, string> = {
@@ -36,7 +47,12 @@ const descriptions: Record<string, string> = {
   "my-requests": "Track care requests you sent while signed in.",
   "my-reviews": "Send feedback directly to the care team.",
   "nurse-applications": "Review applications and grant Staff access.",
+  "care-attendance": "Send attendance, review submitted times and record nurse payments.",
+  "service-fees": "Set optional public starting fees. Confirm each booking’s exact charges in its care quote.",
+  "care-invoices": "View client invoices issued from accepted care quotes.",
+  "my-invoices": "View issued invoices, payments and balances for your care.",
 };
+const dedicatedSections = new Set(["my-nurse-profile","nurse-applications","care-attendance","service-fees","care-invoices","my-invoices"]);
 
 const dates = new Intl.DateTimeFormat("en-PK", { dateStyle: "medium", timeZone: "Asia/Karachi" });
 function dateLabel(value: string) {
@@ -196,7 +212,7 @@ export function Portal({ signOut, localAccount, joinNursingTeam }: { signOut: st
   }, [joinNursingTeam, localAccount]);
 
   useEffect(() => {
-    if (!section || section === "my-nurse-profile" || section === "nurse-applications") return;
+    if (!section || dedicatedSections.has(section)) return;
     const controller = new AbortController();
     readAgency<{ rows?: Row[]; counts?: Counts }>(section, controller.signal).then(data => {
       setRows(data.rows ?? []);
@@ -240,8 +256,12 @@ export function Portal({ signOut, localAccount, joinNursingTeam }: { signOut: st
   function table() {
     const open = (label: string, value: Edit) => <button className="text-link inline-button" onClick={() => setEdit(value)}>{label}</button>;
     if (section === "requests" || section === "my-requests") {
-      const requestRows = (filtered as RequestRow[]).map(row => [<strong key="service">{row.service}</strong>, row.name, row.area, dateLabel(row.created_at), badge(row.status), ...(admin ? [open("Manage", { type: "request", record: row })] : [])]);
-      return <PageTable columns={["Service", "Requested by", "Area", "Received", "Status", ...(admin ? ["Details"] : [])]} rows={requestRows} message={search ? "No requests match your search." : "There are no care requests yet."} />;
+      const requestRows = (filtered as RequestRow[]).map(row => [
+        <strong key="service">{row.service}</strong>, row.name, row.area, dateLabel(row.created_at), badge(row.status),
+        <div className="care-row-actions" key="actions"><a className="text-link" href={`/portal/care/${row.id}`}>View care plan<span className="sr-only"> for {row.name}</span></a>
+          {admin && open("Update status",{ type:"request",record:row })}</div>,
+      ]);
+      return <PageTable columns={["Service", "Requested by", "Area", "Received", "Status", "Details"]} rows={requestRows} message={search ? "No requests match your search." : "There are no care requests yet."} />;
     }
     if (section === "reviews" || section === "my-reviews") {
       return <PageTable columns={["Staff member", "Reviewer", "Date", "Status", "Details"]} rows={(filtered as ReviewRow[]).map(row => [row.staff, row.reviewer, dateLabel(row.review_date), badge(row.status), open("View review", { type: "review", record: row })])} message={search ? "No reviews match your search." : "There are no reviews yet."} />;
@@ -284,6 +304,8 @@ export function Portal({ signOut, localAccount, joinNursingTeam }: { signOut: st
           <p>{module?.description ?? descriptions[section]}</p>
         </div><div className="portal-actions">
           {module && <><a className="button button-light" href={`/api/agency/export?module=${module.id}`}>Export CSV</a><button className="button button-primary" onClick={() => setEdit({ type: "record" })}><Plus size={17} aria-hidden /> Add {module.item}</button></>}
+          {section === "assignments" && <button className="button button-light" onClick={() => choose("requests")}>Open client care requests</button>}
+          {section === "attendance" && <button className="button button-light" onClick={() => choose("care-attendance")}>Open care attendance</button>}
           {section === "my-requests" && <a className="button button-primary" href="/#request"><Plus size={17} aria-hidden /> Request care</a>}
           {section === "my-reviews" && <button className="button button-primary" onClick={() => setEdit({ type: "review" })}><Plus size={17} aria-hidden /> Write a review</button>}
         </div></div>
@@ -295,6 +317,12 @@ export function Portal({ signOut, localAccount, joinNursingTeam }: { signOut: st
         {error && <p className="form-error" role="alert"><CircleAlert size={16} aria-hidden /> {error}</p>}
         {section === "my-nurse-profile" && account && !admin ? <NurseProfilePanel email={account.email} name={account.name} />
         : section === "nurse-applications" && admin ? <NurseApplicationsPanel />
+        : section === "care-attendance" && admin ? <AttendanceBoard />
+        : section === "service-fees" && admin ? <ServiceFeesBoard />
+        : (section === "care-invoices" && admin) || (section === "my-invoices" && account?.role === "client") ? <CareInvoicesBoard key={section} />
+        : section === "my-shifts" && account?.role === "staff" ? <div className="care-stack"><StaffCareShifts />
+          {!loading && rows.length > 0 && <section className="portal-card care-section"><h2>Other assigned shifts</h2>{table()}</section>}
+        </div>
         : loading ? <p className="loading" role="status">Loading care portal…</p> : !error && (section === "overview" && counts ? <Dashboard counts={counts} choose={choose} /> : section && <div className="portal-card">
           <div className="table-tools"><label className="search-input"><span className="sr-only">Search {title}</span><Search size={17} aria-hidden /><input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search records" /></label><span>{filtered.length} {filtered.length === 1 ? "record" : "records"}</span></div>
           {table()}

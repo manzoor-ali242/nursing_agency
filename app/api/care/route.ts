@@ -1,0 +1,382 @@
+import { getChatGPTUser } from "@/app/chatgpt-auth";
+import { accountFor, db } from "@/lib/agency-server";
+import { services, type AccountRow } from "@/lib/agency";
+import { karachiInput, paymentMethods, rateUnits, toMinor, type LineItem } from "@/lib/care";
+import { attendanceRows, careInvoiceFor, careInvoices, carePlanFor, careRates, nurseShifts } from "@/lib/care-server";
+
+export const dynamic = "force-dynamic";
+type Form = Record<string, unknown>;
+
+class CareError extends Error {
+  constructor(message: string, readonly status = 400) { super(message); }
+}
+
+function respond(body: unknown, status = 200) {
+  return Response.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
+}
+
+function fail(error: unknown) {
+  if (error instanceof CareError) return respond({ error: error.message }, error.status);
+  console.error("Care workflow failed", error instanceof Error ? error.name : "Unknown error");
+  return respond({ error: "This part of the care portal is temporarily unavailable. Please try again." }, 503);
+}
+
+function object(value: unknown): Form {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new CareError("Invalid form data.");
+  return value as Form;
+}
+
+function text(form: Form, key: string, label: string, max: number, optional = false) {
+  const value = typeof form[key] === "string" ? form[key].trim() : "";
+  if ((!optional && !value) || value.length > max) throw new CareError(`Check the ${label} field.`);
+  return value;
+}
+
+function choice(form: Form, key: string, label: string, options: readonly string[]) {
+  const value = text(form, key, label, 100);
+  if (!options.includes(value)) throw new CareError(`Choose a valid ${label}.`);
+  return value;
+}
+
+function integer(value: unknown, minimum = 1, max = Number.MAX_SAFE_INTEGER) {
+  const parsed = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
+  if (typeof parsed !== "number" || !Number.isSafeInteger(parsed) || parsed < minimum || parsed > max) throw new CareError("Enter a valid number.");
+  return parsed;
+}
+
+function money(form: Form, key: string, label: string, minimum = 1) {
+  const amount = toMinor(text(form, key, label, 12));
+  if (amount === null || amount < minimum) throw new CareError(`Enter a valid ${label} in PKR.`);
+  return amount;
+}
+
+function safeDate(value: string) {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value) return value;
+  throw new CareError("Enter a valid date.");
+}
+
+function today() {
+  return karachiInput(new Date().toISOString()).slice(0, 10);
+}
+
+function localTime(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) throw new CareError("Enter a valid date and time.");
+  const ms = Date.parse(value + ":00+05:00");
+  if (!Number.isFinite(ms) || karachiInput(new Date(ms).toISOString()) !== value) throw new CareError("Enter a valid Karachi date and time.");
+  return new Date(ms).toISOString();
+}
+
+function changed(result: D1Result, message: string) {
+  if (!result.meta.changes) throw new CareError(message, 409);
+}
+
+async function signedIn() {
+  const user = await getChatGPTUser();
+  const account = user && await accountFor(user);
+  if (!account) throw new CareError("Sign in to use the care portal.", 401);
+  return account;
+}
+
+function administrator(account: AccountRow) {
+  if (account.role !== "admin") throw new CareError("This action is available to agency administrators.", 403);
+}
+
+export async function GET(request: Request) {
+  try {
+    const account = await signedIn();
+    const params = new URL(request.url).searchParams;
+    const section = params.get("section");
+    if (section === "plan") {
+      const plan = await carePlanFor(account, params.get("id") ?? "");
+      if (!plan) throw new CareError("Care request not found.", 404);
+      return respond(plan);
+    }
+    if (section === "my-shifts" && account.role === "staff") return respond({ rows: await nurseShifts(account.id) });
+    if (section === "invoices" && account.role !== "staff") return respond({ rows: await careInvoices(account) });
+    if (section === "invoice" && account.role !== "staff") {
+      const invoice = await careInvoiceFor(account, integer(params.get("number")));
+      if (!invoice) throw new CareError("Invoice not found.", 404);
+      return respond(invoice);
+    }
+    administrator(account);
+    if (section === "rates") return respond({ rows: await careRates() });
+    if (section === "attendance") return respond({ rows: await attendanceRows() });
+    throw new CareError("Choose a valid portal section.", 404);
+  } catch (error) { return fail(error); }
+}
+
+async function shareQuote(body: Form) {
+  const id = text(body, "id", "care reference", 100);
+  const revision = integer(body.revision, 0);
+  const note = text(body, "note", "quote note", 1400, true);
+  if (!Array.isArray(body.items) || !body.items.length || body.items.length > 20) throw new CareError("Add between 1 and 20 quote items.");
+  const items: LineItem[] = body.items.map(raw => {
+    const item = object(raw);
+    return {
+      description: text(item, "description", "item description", 180), quantity: integer(item.quantity, 1, 1000),
+      unit: text(item, "unit", "billing unit", 35), amount_minor: money(item, "amount", "unit fee", 0),
+    };
+  });
+  const total = items.reduce((sum, item) => sum + item.quantity * item.amount_minor, 0);
+  if (total <= 0) throw new CareError("The quote total must be greater than zero.");
+  const encoded = JSON.stringify(items);
+  const result = revision === 0
+    ? await db.prepare(`
+      INSERT INTO care_quotes(request_id,items,total_minor,note,status)
+      SELECT id,?,?,?,'Shared' FROM care_requests WHERE id=? AND status<>'Closed' ON CONFLICT(request_id) DO NOTHING
+    `).bind(encoded,total,note,id).run()
+    : await db.prepare(`
+      UPDATE care_quotes SET items=?,total_minor=?,note=?,status='Shared',revision=revision+1,
+        shared_at=CURRENT_TIMESTAMP,response_method=NULL,responded_at=NULL
+      WHERE request_id=? AND revision=?
+        AND EXISTS(SELECT 1 FROM care_requests r WHERE r.id=care_quotes.request_id AND r.status<>'Closed')
+        AND NOT EXISTS(SELECT 1 FROM care_invoices i WHERE i.request_id=care_quotes.request_id AND i.voided_at IS NULL)
+    `).bind(encoded,total,note,id,revision).run();
+  changed(result, "Reload the care plan before publishing a quote. An active invoice or a closed request can prevent changes.");
+}
+
+async function quoteResponse(body: Form, account: AccountRow) {
+  if (account.role === "staff") throw new CareError("Use a client account to respond to a quote.", 403);
+  if (account.role === "admin" && body.confirmed !== true) throw new CareError("Confirm that the client agreed to this response before recording it.");
+  const id = text(body,"id","care reference",100);
+  const status = choice(body,"status","quote response",["Accepted","Declined"]);
+  const revision = integer(body.revision);
+  const result = await db.prepare(`
+    UPDATE care_quotes SET status=?1,response_method=?2,responded_at=CURRENT_TIMESTAMP,revision=revision+1
+    WHERE request_id=?3 AND revision=?4 AND status='Shared'
+      AND EXISTS(SELECT 1 FROM care_requests r WHERE r.id=?3 AND r.status<>'Closed' AND (?5=1 OR r.account_id=?6))
+  `).bind(status,account.role === "admin" ? "Recorded by agency" : "Client portal",id,revision,account.role === "admin" ? 1 : 0,account.id).run();
+  changed(result,"This quote is unavailable or has changed. Reload the care plan.");
+}
+
+async function saveRate(body: Form) {
+  const service = choice(body,"service","service",services.map(service => service.name));
+  const unit = choice(body,"unit","billing unit",rateUnits);
+  const amount = money(body,"amount","starting fee");
+  const note = text(body,"note","pricing note",200,true);
+  await db.prepare(`
+    INSERT INTO care_rates(service,unit,amount_minor,note,published) VALUES(?,?,?,?,?)
+    ON CONFLICT(service) DO UPDATE SET unit=excluded.unit,amount_minor=excluded.amount_minor,note=excluded.note,published=excluded.published
+  `).bind(service,unit,amount,note,body.published === true ? 1 : 0).run();
+}
+
+async function linkClient(body: Form) {
+  const id = text(body,"id","care reference",100);
+  const email = text(body,"email","client sign-in email",180).toLowerCase();
+  if (body.confirmed !== true) throw new CareError("Confirm that you have verified the requester before linking their account.");
+  const result = await db.prepare(`
+    UPDATE care_requests SET account_id=(SELECT a.id FROM accounts a WHERE a.email=?1)
+    WHERE id=?2 AND account_id IS NULL AND EXISTS(
+      SELECT 1 FROM accounts a WHERE a.email=?1 AND a.role='client'
+        AND NOT EXISTS(SELECT 1 FROM owner_access WHERE account_id=a.id)
+    )
+  `).bind(email,id).run();
+  changed(result,"The request is already linked or the email has no client portal account.");
+}
+
+async function assignShift(body: Form) {
+  const requestId = text(body,"id","care reference",100);
+  const staff = text(body,"staff","assigned nurse",150);
+  const starts = localTime(text(body,"starts","shift start",16));
+  const ends = localTime(text(body,"ends","shift end",16));
+  if (starts >= ends) throw new CareError("Shift end must be after shift start.");
+  const days = body.days === undefined ? 1 : integer(body.days,1,31);
+  if (days > 1 && Date.parse(ends) - Date.parse(starts) > 86_400_000) {
+    throw new CareError("A shift repeated daily must finish within 24 hours.");
+  }
+  const pay = money(body,"pay","nurse shift pay",0);
+  const instructions = text(body,"instructions","nurse instructions",1500,true);
+  const operation = text(body,"operation","submission reference",100);
+  const [insert] = await db.batch([
+    db.prepare(`
+      WITH RECURSIVE dates(offset, starts, ends) AS (
+        SELECT 0,?4,?5
+        UNION ALL
+        SELECT offset+1,strftime('%Y-%m-%dT%H:%M:%fZ',starts,'+1 day'),
+          strftime('%Y-%m-%dT%H:%M:%fZ',ends,'+1 day')
+        FROM dates WHERE offset+1<?8
+      )
+      INSERT INTO care_shifts(id,request_id,staff_id,nurse_name,qualification,starts_at,ends_at,pay_minor,instructions)
+      SELECT CASE WHEN d.offset=0 THEN ?1 ELSE ?1||'-'||d.offset END,?2,a.id,
+        SUBSTR(COALESCE(n.name,a.name)||' ',1,INSTR(COALESCE(n.name,a.name)||' ',' ')-1),
+        COALESCE(n.qualification,'Nursing staff'),d.starts,d.ends,?6,?7
+      FROM accounts a CROSS JOIN dates d LEFT JOIN nurse_applications n ON n.account_id=a.id AND n.status='Approved'
+      WHERE a.id=?3 AND a.role='staff' AND NOT EXISTS(SELECT 1 FROM owner_access WHERE account_id=a.id)
+        AND EXISTS(SELECT 1 FROM care_requests r WHERE r.id=?2 AND r.status<>'Closed')
+        AND NOT EXISTS(SELECT 1 FROM care_shifts prior WHERE prior.id=?1 OR substr(prior.id,1,length(?1)+1)=?1||'-')
+        AND NOT EXISTS(
+          SELECT 1 FROM care_shifts s CROSS JOIN dates x
+          WHERE s.staff_id=a.id AND s.status<>'Cancelled' AND s.starts_at<x.ends AND s.ends_at>x.starts
+        )
+        AND NOT EXISTS(
+          SELECT 1 FROM agency_records m CROSS JOIN dates x
+          WHERE m.module='assignments' AND m.staff_email=a.email AND m.status<>'Cancelled'
+            AND strftime('%Y-%m-%dT%H:%M:%fZ',json_extract(m.detail,'$.date')||'T'||json_extract(m.detail,'$.start')||':00+05:00')<x.ends
+            AND strftime('%Y-%m-%dT%H:%M:%fZ',json_extract(m.detail,'$.date')||'T'||json_extract(m.detail,'$.end')||':00+05:00',
+              CASE WHEN json_extract(m.detail,'$.end')<json_extract(m.detail,'$.start') THEN '+1 day' ELSE '+0 days' END)>x.starts
+        )
+      ON CONFLICT(id) DO NOTHING
+    `).bind(operation,requestId,staff,starts,ends,pay,instructions,days),
+    db.prepare(`
+      UPDATE care_requests SET status='Scheduled' WHERE id=?1 AND status NOT IN ('Closed','Scheduled')
+        AND EXISTS(SELECT 1 FROM care_shifts WHERE id=?2 AND request_id=?1 AND status='Scheduled')
+    `).bind(requestId,operation),
+  ]);
+  if (!insert.meta.changes) {
+    const previous = await db.prepare(`
+      SELECT id FROM care_shifts WHERE id=?1 AND request_id=?2 AND staff_id=?3 AND starts_at=?4 AND ends_at=?5 AND pay_minor=?6 AND instructions=?7
+        AND (SELECT COUNT(*) FROM care_shifts p WHERE p.request_id=?2 AND (p.id=?1 OR substr(p.id,1,length(?1)+1)=?1||'-'))=?8
+    `).bind(operation,requestId,staff,starts,ends,pay,instructions,days).first();
+    if (!previous) throw new CareError("The nurse has an overlapping shift, the account is unavailable, or the request is closed.",409);
+  }
+}
+
+async function changeAttendance(body: Form, account: AccountRow, action: string) {
+  const id = text(body,"id","shift reference",100);
+  if (account.role === "client") throw new CareError("Attendance is available to assigned staff and administrators.",403);
+  let result: D1Result;
+  if (action === "clock-in" && account.role === "staff") {
+    result = await db.prepare(`
+      UPDATE care_shifts SET attendance_status='Checked in',check_in_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),attendance_method='Portal clock'
+      WHERE id=? AND staff_id=? AND status='Scheduled' AND attendance_status='Sent'
+    `).bind(id,account.id).run();
+  } else if (action === "clock-out" && account.role === "staff") {
+    result = await db.prepare(`
+      UPDATE care_shifts SET attendance_status='Submitted',check_out_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+      WHERE id=? AND staff_id=? AND status='Scheduled' AND attendance_status='Checked in'
+    `).bind(id,account.id).run();
+  } else if (action === "actual-times" && account.role === "staff") {
+    const starts = localTime(text(body,"starts","actual start",16));
+    const ends = localTime(text(body,"ends","actual end",16));
+    const note = text(body,"note","attendance explanation",1000);
+    if (ends <= starts || ends > new Date().toISOString()) throw new CareError("Enter completed work times with the end after the start.");
+    result = await db.prepare(`
+      UPDATE care_shifts SET attendance_status='Submitted',check_in_at=?,check_out_at=?,staff_note=?,attendance_method='Staff supplied times',review_note=''
+      WHERE id=? AND staff_id=? AND status='Scheduled' AND attendance_status IN ('Sent','Checked in','Returned')
+    `).bind(starts,ends,note,id,account.id).run();
+  } else {
+    administrator(account);
+    if (action === "send-attendance") {
+      result = await db.prepare("UPDATE care_shifts SET attendance_status='Sent' WHERE id=? AND status='Scheduled' AND attendance_status='Not sent'").bind(id).run();
+    } else if (action === "cancel-shift") {
+      result = await db.prepare("UPDATE care_shifts SET status='Cancelled' WHERE id=? AND status='Scheduled' AND attendance_status IN ('Not sent','Sent')").bind(id).run();
+    } else if (action === "approve-attendance" || action === "return-attendance") {
+      const approve = action === "approve-attendance";
+      const note = text(body,"note","review note",1000,approve);
+      const start = text(body,"observedStart","submitted start",35);
+      const end = text(body,"observedEnd","submitted end",35);
+      result = await db.prepare(`
+        UPDATE care_shifts SET attendance_status=?1,status=?2,review_note=?3,
+          approved_at=CASE WHEN ?1='Approved' THEN CURRENT_TIMESTAMP ELSE NULL END
+        WHERE id=?4 AND status='Scheduled' AND attendance_status='Submitted' AND check_in_at=?5 AND check_out_at=?6
+      `).bind(approve ? "Approved" : "Returned",approve ? "Completed" : "Scheduled",note,id,start,end).run();
+    } else if (action === "record-payout") {
+      const paid = safeDate(text(body,"date","payment date",10));
+      if (paid > today()) throw new CareError("Choose a payment date on or before today.");
+      const reference = text(body,"reference","payment reference",120,true);
+      result = await db.prepare(`
+        UPDATE care_shifts SET paid_at=?,pay_reference=?
+        WHERE id=? AND attendance_status='Approved' AND paid_at IS NULL AND pay_minor>0
+      `).bind(paid,reference,id).run();
+    } else {
+      throw new CareError("Choose a valid attendance action.");
+    }
+  }
+  changed(result,"This shift is unavailable or its attendance status has changed. Reload to see its latest status.");
+}
+
+async function issueInvoice(body: Form) {
+  const id = text(body,"id","care reference",100);
+  const revision = integer(body.revision);
+  const due = safeDate(text(body,"dueDate","due date",10));
+  if (due < today()) throw new CareError("Choose a due date on or after today.");
+  const result = await db.prepare(`
+    INSERT INTO care_invoices(request_id,quote_revision,billed_to,billing_area,items,total_minor,note,due_date)
+    SELECT r.id,q.revision,r.name,r.area,q.items,q.total_minor,q.note,?1
+    FROM care_requests r JOIN care_quotes q ON q.request_id=r.id
+    WHERE r.id=?2 AND q.revision=?3 AND q.status='Accepted'
+      AND NOT EXISTS(SELECT 1 FROM care_invoices i WHERE i.request_id=r.id AND i.voided_at IS NULL)
+  `).bind(due,id,revision).run();
+  changed(result,"An accepted quote is required, and this care request can only have one active invoice.");
+}
+
+async function recordPayment(body: Form) {
+  const number = integer(body.number);
+  const id = text(body,"operation","submission reference",100);
+  const amount = money(body,"amount","payment amount");
+  const date = safeDate(text(body,"date","payment date",10));
+  if (date > today()) throw new CareError("Choose a payment date on or before today.");
+  const method = choice(body,"method","payment method",paymentMethods);
+  const reference = text(body,"reference","payment reference",120,true);
+  const result = await db.prepare(`
+    INSERT INTO care_payments(id,invoice_number,amount_minor,paid_date,method,reference)
+    SELECT ?1,i.number,?3,?4,?5,?6 FROM care_invoices i WHERE i.number=?2 AND i.voided_at IS NULL
+      AND ?3 <= i.total_minor-COALESCE((SELECT SUM(p.amount_minor) FROM care_payments p WHERE p.invoice_number=i.number AND p.reversed_at IS NULL),0)
+    ON CONFLICT(id) DO NOTHING
+  `).bind(id,number,amount,date,method,reference).run();
+  if (!result.meta.changes) {
+    const existing = await db.prepare("SELECT id FROM care_payments WHERE id=? AND invoice_number=? AND amount_minor=? AND paid_date=? AND method=? AND reference=?")
+      .bind(id,number,amount,date,method,reference).first();
+    if (!existing) throw new CareError("This payment exceeds the remaining balance or the invoice is unavailable.",409);
+  }
+}
+
+async function correctInvoice(body: Form, action: string) {
+  const number = integer(body.number);
+  const reason = text(body,"reason","correction reason",300);
+  if (action === "reverse-payment") {
+    const id = text(body,"id","payment reference",100);
+    const result = await db.prepare(`
+      UPDATE care_payments SET reversed_at=CURRENT_TIMESTAMP,reversal_reason=? WHERE id=? AND invoice_number=? AND reversed_at IS NULL
+    `).bind(reason,id,number).run();
+    changed(result,"This payment entry is unavailable or has already been reversed.");
+  } else {
+    const result = await db.prepare(`
+      UPDATE care_invoices SET voided_at=CURRENT_TIMESTAMP,void_reason=? WHERE number=? AND voided_at IS NULL
+        AND NOT EXISTS(SELECT 1 FROM care_payments WHERE invoice_number=care_invoices.number AND reversed_at IS NULL)
+    `).bind(reason,number).run();
+    changed(result,"Resolve any recorded payments before voiding the invoice.");
+  }
+}
+
+const attendanceActions = new Set(["clock-in","clock-out","actual-times","send-attendance","cancel-shift","approve-attendance","return-attendance","record-payout"]);
+
+export async function POST(request: Request) {
+  try {
+    const origin = request.headers.get("origin");
+    if ((origin && origin !== new URL(request.url).origin) || request.headers.get("sec-fetch-site") === "cross-site") throw new CareError("Submit this form from the care portal.",403);
+    if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) throw new CareError("Expected a JSON form.",415);
+    const account = await signedIn();
+    const raw = await request.text();
+    if (raw.length > 24000) throw new CareError("The submitted form is too long.",413);
+    let value: unknown;
+    try { value = JSON.parse(raw); } catch { throw new CareError("Invalid form data."); }
+    const body = object(value);
+    const action = text(body,"action","action",60);
+    if (action === "quote-response") await quoteResponse(body,account);
+    else if (attendanceActions.has(action)) await changeAttendance(body,account,action);
+    else {
+      administrator(account);
+      switch (action) {
+        case "share-quote": await shareQuote(body); break;
+        case "save-rate": await saveRate(body); break;
+        case "link-client": await linkClient(body); break;
+        case "assign-shift": await assignShift(body); break;
+        case "send-request-attendance": {
+          const id = text(body,"id","care reference",100);
+          const sent = await db.prepare(`
+            UPDATE care_shifts SET attendance_status='Sent' WHERE request_id=? AND status='Scheduled' AND attendance_status='Not sent'
+          `).bind(id).run();
+          changed(sent,"There are no unsent attendance checks for this care request.");
+          break;
+        }
+        case "issue-invoice": await issueInvoice(body); break;
+        case "record-payment": await recordPayment(body); break;
+        case "reverse-payment":
+        case "void-invoice": await correctInvoice(body,action); break;
+        default: throw new CareError("Choose a valid care action.");
+      }
+    }
+    return respond({ ok: true });
+  } catch (error) { return fail(error); }
+}

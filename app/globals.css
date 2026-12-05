@@ -96,6 +96,15 @@ textarea{min-height:100px;resize:vertical}
 .about{display:grid;align-items:center;grid-template-columns:1fr 1fr;gap:clamp(25px,6vw,100px)}
 .about>.process-card{background:#edf8f4;border:1px solid var(--line);padding:26px;border-radius:16px}
 .about .button{margin-top:19px}
+.pricing-section{display:grid;grid-template-columns:.85fr 1.15fr;gap:clamp(20px,5vw,65px);align-items:center}
+.pricing-section h2{font-size:clamp(2rem,3.5vw,3.15rem);line-height:1.12}
+.pricing-section>div>p:not(.eyebrow){margin:12px 0 17px;color:var(--muted)}
+.pricing-list{margin:0;border:1px solid var(--line);border-radius:14px;background:var(--wash);padding:5px 16px}
+.pricing-list>div{display:flex;justify-content:space-between;gap:10px;padding:11px 0}
+.pricing-list>div+div{border-top:1px solid var(--line)}
+.pricing-list dt{font-weight:800}
+.pricing-list dd{margin:0;color:var(--muted);text-align:right;font-size:.9rem}
+.pricing-list small{display:block;margin-top:2px}
 .process-card h3{margin-bottom:18px}
 .process-card>div{display:flex;gap:12px;align-items:flex-start}
 .process-card>div+div{margin-top:16px}
@@ -219,6 +228,50 @@ textarea{min-height:100px;resize:vertical}
 .radio-row input{width:16px;min-height:16px;accent-color:var(--brand)}
 .optional{font-weight:500;color:var(--muted)}
 
+.care-workspace{max-width:1020px;padding-block:32px 48px}
+.care-section{padding:clamp(14px,2vw,23px);min-width:0;display:grid;align-content:start;gap:11px}
+.care-section h2,.invoice-payments h2{font-size:1.3rem;letter-spacing:-.035em}
+.care-section+.care-section,.invoice-sheet+.care-stack,.care-stack+.care-section{margin-top:14px}
+.care-stack,.care-list{display:grid;gap:13px}
+.care-form{display:grid;gap:10px;justify-items:start;min-width:0}
+.care-form>label:not(.care-check),.care-form>.fields-grid,.care-form .care-quote-line,.care-form>.care-total{width:100%}
+.care-actions,.care-row-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.care-row-actions{gap:7px 13px;min-width:165px}
+.care-inline-form{display:flex;flex-wrap:wrap;align-items:end;gap:8px}
+.care-filter{width:min(100%,300px)}
+.care-check{display:flex;align-items:center;gap:7px;font-weight:650}
+.care-check input{width:17px;height:17px;min-height:17px;accent-color:var(--brand);flex:none}
+.care-edit{border:1px solid var(--line);border-radius:9px;background:var(--wash);padding:10px 12px}
+.care-edit summary{font-weight:800;color:var(--deep)}
+.care-edit[open]>:nth-child(2){margin-top:11px}
+.care-quote-line{padding:10px 12px;border:1px solid var(--line);border-radius:9px;display:grid;gap:8px;margin:0;min-inline-size:0}
+.care-quote-line legend{font-weight:800;font-size:.86rem}
+.care-line-inputs{display:grid;grid-template-columns:.75fr 1.55fr 1fr;gap:8px}
+.care-items{min-width:0;overflow:hidden;border:1px solid var(--line);border-radius:8px}
+.care-total{display:flex;justify-content:space-between;align-items:center;font-size:1rem;font-weight:800;padding:9px 12px;background:var(--wash)}
+.care-note{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted)}
+.care-shift{border:1px solid var(--line);border-radius:10px;padding:12px;display:grid;gap:7px}
+.care-card-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.care-card-head h3{font-size:1rem;overflow-wrap:anywhere}
+.care-card-head p,.shift-time-record{font-size:.875rem;color:var(--muted)}
+.shift-time-record{display:flex;gap:6px 14px;flex-wrap:wrap}
+.shift-time-record:empty{display:none}
+.shift-pay{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px;font-size:.9rem}
+.shift-pay small{color:var(--muted);font-size:.83rem}
+.care-income{margin-bottom:1px}
+.care-income dd{font-weight:800;font-size:1.15rem}
+.care-plan-link{display:inline-block;margin:5px 0}
+.invoice-sheet{padding:clamp(18px,4vw,36px);display:grid;gap:17px}
+.invoice-header{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.invoice-header p{font-size:.9rem;color:var(--muted);margin-top:6px}
+.invoice-number{display:grid;gap:3px;justify-items:start;align-content:start}
+.invoice-number h1{font-size:2.4rem;line-height:1}
+.invoice-address{grid-template-columns:repeat(4,minmax(0,1fr))}
+.invoice-totals{display:grid;width:min(100%,340px);margin:0 0 0 auto}
+.invoice-totals>div{display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px solid var(--line);padding:7px 9px}
+.invoice-totals dd{margin:0;font-weight:800}
+.invoice-payments h2{margin-bottom:6px}
+
 @media(max-width:880px){
   .portal-body{grid-template-columns:minmax(0,1fr)}
   .portal-menu-toggle{display:inline-flex}
@@ -233,6 +286,18 @@ textarea{min-height:100px;resize:vertical}
   .reports ul,.fields-grid{grid-template-columns:minmax(0,1fr)}
   .editor-head,.editor-form{padding:12px}
   .signin-card{padding:21px}
+  .pricing-section{grid-template-columns:1fr}
+  .invoice-address,.care-line-inputs{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .care-card-head{flex-wrap:wrap}
+}
+@media print{
+  @page{size:A4;margin:14mm}
+  .invoice-page,.invoice-page .care-workspace{background:#fff;margin:0;padding:0;width:100%;max-width:none}
+  .invoice-toolbar{display:none!important}
+  .invoice-sheet{padding:0;box-shadow:none;border:0}
+  .invoice-sheet .table-scroll{overflow:visible}
+  .invoice-sheet tr,.invoice-header,.invoice-address,.invoice-totals{break-inside:avoid}
+  .invoice-sheet thead{display:table-header-group}
 }
 
 @media(max-width:1120px){

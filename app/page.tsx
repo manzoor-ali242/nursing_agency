@@ -3,6 +3,8 @@ import { AgencyIcon } from "@/components/agency-icon";
 import { Brand } from "@/components/brand";
 import { HomeActions, CareRequest } from "@/components/home-actions";
 import { services } from "@/lib/agency";
+import { pkr } from "@/lib/care";
+import { careRates } from "@/lib/care-server";
 
 const phone = "+92 309 2505351";
 const phoneLink = "tel:+923092505351";
@@ -22,13 +24,16 @@ const faqs = [
   ["Do you supply equipment for home use?", "Yes. Ask about hospital beds, oxygen equipment, cardiac monitors, BiPAP machines, infusion pumps and wheelchairs. The team will confirm availability and delivery details."],
 ];
 
-export default function Home() {
+export const dynamic = "force-dynamic";
+
+export default async function Home() {
+  const rates = await careRates(true).catch(() => []);
   return <>
     <a className="skip" href="#main-content">Skip to content</a>
     <div className="utility"><div className="wrap utility-inner"><span><MapPin size={15} aria-hidden /> Serving families across Karachi</span><a href={phoneLink}><Phone size={14} aria-hidden /> {phone}</a></div></div>
     <header className="site-header"><div className="wrap header-inner">
       <Brand />
-      <nav className="desktop-nav" aria-label="Main navigation"><a href="/" aria-current="page">Home</a><a href="#services">Services</a><a href="#about">About</a><a href="#contact">Contact</a><a href="/portal?join=nurse">For nurses</a></nav>
+      <nav className="desktop-nav" aria-label="Main navigation"><a href="/" aria-current="page">Home</a><a href="#services">Services</a><a href="#pricing">Pricing</a><a href="#contact">Contact</a><a href="/portal?join=nurse">For nurses</a></nav>
       <div className="header-actions"><a href="/portal" className="button button-quiet"><UserRound size={17} aria-hidden /> Portal</a><a href="#request" className="button button-primary header-cta">Request Care</a><HomeActions /></div>
     </div></header>
     <main id="main-content">
@@ -54,6 +59,16 @@ export default function Home() {
           <a className="text-link" href={`?service=${encodeURIComponent(service.name)}#request`}>Request this service</a>
         </article>)}</div>
       </div></section>
+      <section className="wrap section-space pricing-section" id="pricing"><div>
+        <p className="eyebrow section-kicker">CARE FEES</p><h2>Know what care will cost</h2>
+        <p>Fees depend on the service, shift length and care needs. Your written quote itemizes the care, any agreed extras, and the total in PKR.</p>
+        <a className="button button-primary" href="#request">Request a quote</a>
+      </div><dl className="pricing-list">
+        {services.map(service => {
+          const rate = rates.find(rate => rate.service === service.name);
+          return <div key={service.name}><dt>{service.name}</dt><dd>{rate ? <><strong>From {pkr(rate.amount_minor)}</strong> / {rate.unit.toLowerCase()}{rate.note && <small>{rate.note}</small>}</> : "Request a quote"}</dd></div>;
+        })}
+      </dl></section>
       <section className="wrap section-space about" id="about">
         <div><p className="eyebrow section-kicker">ABOUT HEALTH CARE STATION</p><h2>Care that fits <em>life at home</em></h2><p>Health Care Station has served families in Karachi since 2014. Our coordinators help match your family with the right nursing staff, home visit or equipment for your situation.</p><a className="button button-primary" href="#request">Talk to the care team</a></div>
         <div className="process-card"><h3>How to arrange care</h3>

@@ -8,7 +8,7 @@ export function HomeActions() {
   const [open, setOpen] = useState(false);
   return <div className="mobile-menu">
     <button className="button button-light icon-button" type="button" aria-label={open ? "Close navigation" : "Open navigation"} aria-expanded={open} aria-controls="mobile-navigation" onClick={() => setOpen(!open)}>{open ? <X size={22} /> : <Menu size={22} />}</button>
-    {open && <nav id="mobile-navigation" className="mobile-panel" aria-label="Mobile navigation" onClick={() => setOpen(false)}><a href="/">Home</a><a href="#services">Services</a><a href="#about">About</a><a href="#contact">Contact</a><a href="/portal?join=nurse">For nurses</a><a href="/portal">Care portal</a><a href="#request">Request care</a></nav>}
+    {open && <nav id="mobile-navigation" className="mobile-panel" aria-label="Mobile navigation" onClick={() => setOpen(false)}><a href="/">Home</a><a href="#services">Services</a><a href="#pricing">Pricing</a><a href="#about">About</a><a href="#contact">Contact</a><a href="/portal?join=nurse">For nurses</a><a href="/portal">Care portal</a><a href="#request">Request care</a></nav>}
   </div>;
 }
 
