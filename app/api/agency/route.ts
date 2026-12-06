@@ -1,6 +1,8 @@
 import { getChatGPTUser } from "@/app/chatgpt-auth";
 import { agencyCounts, accountFor, all, db, hasOwner, nurseApplicationFor, nurseApplicationList, ownerSetupCode, recordsFor, reviewsFor } from "@/lib/agency-server";
-import { modules, requestStatuses, reviewQuestions, reviewStatuses, services, timingOptions, type AccountRow, type Field, type RequestRow } from "@/lib/agency";
+import { modules, patientRelationships, requestStatuses, reviewQuestions, reviewStatuses, services, timingOptions, type AccessGrant, type AccountRow, type Field, type RequestRow } from "@/lib/agency";
+import { toMinor } from "@/lib/care";
+import { nurseShifts } from "@/lib/care-server";
 import { NurseDocumentError, saveNurseApplication } from "@/lib/nurse-documents-server";
 
 export const dynamic = "force-dynamic";
@@ -57,6 +59,7 @@ function integer(body: Input, key: string, label: string, minimum: number, maxim
 function formField(body: Input, config: Field) {
   const value = field(body, config.key, config.label, config.type === "textarea" ? 2500 : 180, config.optional);
   if (!value) return "";
+  if (config.options && !config.options.includes(value)) throw new Invalid(`Choose a valid ${config.label.toLowerCase()}.`);
   if (config.type === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) throw new Invalid("Enter a valid email address.");
   if (config.type === "number" && (!/^\d{1,10}(\.\d{1,2})?$/.test(value) || !Number.isFinite(Number(value)))) throw new Invalid(`Enter a valid ${config.label.toLowerCase()}.`);
   if (config.type === "date" && (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString().slice(0, 10) !== value)) throw new Invalid("Enter a valid date.");
@@ -107,10 +110,24 @@ export async function GET(request: Request) {
     if (section === "overview") return json({ counts: await agencyCounts() });
     if (section === "requests") return json({ rows: await all<RequestRow>("SELECT id,name,phone,area,service,timing,status,internal_note,created_at FROM care_requests ORDER BY created_at DESC") });
     if (section === "reviews") return json({ rows: await reviewsFor() });
-    if (section === "users") return json({ rows: await all<AccountRow>(`
-      SELECT a.id,a.name,a.email,a.created_at,CASE WHEN o.account_id IS NOT NULL THEN 'admin' ELSE a.role END AS role
-      FROM accounts a LEFT JOIN owner_access o ON a.id=o.account_id ORDER BY a.created_at DESC
-    `) });
+    if (section === "users") {
+      const [rows, grants] = await Promise.all([
+        all<AccountRow>(`
+          SELECT a.id,a.name,a.email,a.created_at,CASE WHEN o.account_id IS NOT NULL THEN 'admin' ELSE a.role END AS role
+          FROM accounts a LEFT JOIN owner_access o ON a.id=o.account_id ORDER BY a.created_at DESC
+        `),
+        all<AccessGrant>("SELECT email,role,created_at FROM agency_access_grants ORDER BY created_at DESC"),
+      ]);
+      return json({ rows, grants });
+    }
+    if (section === "staff-history") {
+      const record = await db.prepare(`
+        SELECT json_extract(detail,'$.email') AS email FROM agency_records WHERE id=? AND module='staff'
+      `).bind(params.get("id") ?? "").first<string>("email");
+      if (!record) throw new Invalid("Staff profile not found.", 404);
+      const staff = await db.prepare("SELECT id FROM accounts WHERE email=?").bind(record).first<string>("id");
+      return json({ rows: staff ? await nurseShifts(staff) : [] });
+    }
     if (section && modules.some(module => module.id === section)) return json({ rows: await recordsFor(section) });
     throw new Invalid("Choose a valid portal section.", 404);
   } catch (error) {
@@ -123,16 +140,21 @@ async function requestCare(body: Input, account: AccountRow | null) {
   const name = field(body, "name", "name", 100);
   const phone = phoneNumber(body);
   const area = field(body, "area", "area", 100);
+  const city = field(body, "city", "city or district", 100, true);
+  const patient = field(body, "patient", "name of the person receiving care", 110, true);
+  const relationship = body.relationship ? choice(body, "relationship", "relationship to patient", patientRelationships) : "";
+  const address = field(body, "address", "care address", 320, true);
+  const needs = field(body, "needs", "care needs", 1200, true);
   const service = choice(body, "service", "service", services.map(option => option.name));
   const timing = choice(body, "timing", "timing", timingOptions);
   if (body.website) throw new Invalid("Please submit the form again.");
   const owner = account?.role === "client" ? account.id : null;
   const result = await db.prepare(`
-    INSERT INTO care_requests(id,account_id,name,phone,area,service,timing)
-    SELECT ?,?,?,?,?,?,? WHERE (
+    INSERT INTO care_requests(id,account_id,name,phone,area,service,timing,city,patient_name,relationship,care_address,care_needs)
+    SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE (
       SELECT COUNT(*) FROM care_requests WHERE (phone=? OR account_id=?) AND created_at>=datetime('now','-1 hour')
     )<5
-  `).bind(id, owner, name, phone, area, service, timing, phone, owner).run();
+  `).bind(id, owner, name, phone, area, service, timing, city, patient, relationship, address, needs, phone, owner).run();
   if (!result.meta.changes) throw new Invalid("You’ve sent several requests recently. Please call the care team for help.", 429);
   return json({ reference: id.slice(0, 8).toUpperCase() }, 201);
 }
@@ -198,6 +220,26 @@ async function reviewNurseApplication(body: Input) {
 async function saveAdmin(body: Input) {
   const action = body.action;
   if (action === "review-nurse-application") return reviewNurseApplication(body);
+  if (action === "grant-access" || action === "revoke-access-grant") {
+    const email = formField(body, { key:"email", label:"Portal email", type:"email" });
+    if (action === "revoke-access-grant") {
+      await db.prepare("DELETE FROM agency_access_grants WHERE email=?").bind(email).run();
+      return json({ ok: true });
+    }
+    const role = choice(body, "role", "role", ["client", "staff"]);
+    const [existing, pending] = await db.batch([
+      db.prepare(`
+        UPDATE accounts SET role=?2 WHERE email=?1 AND NOT EXISTS(SELECT 1 FROM owner_access WHERE account_id=accounts.id)
+      `).bind(email, role),
+      db.prepare(`
+        INSERT INTO agency_access_grants(email,role)
+        SELECT ?1,?2 WHERE NOT EXISTS(SELECT 1 FROM accounts WHERE email=?1)
+        ON CONFLICT(email) DO UPDATE SET role=excluded.role,created_at=CURRENT_TIMESTAMP
+      `).bind(email, role),
+    ]);
+    if (!existing.meta.changes && !pending.meta.changes) throw new Invalid("The owner’s access is managed through administrator setup.", 409);
+    return json({ ok: true, pending: Boolean(pending.meta.changes) });
+  }
   const id = field(body, "id", "record reference", 100, action === "record");
   if (action === "request-status" || action === "review-status") {
     const status = choice(body, "status", "status", action === "request-status" ? requestStatuses : reviewStatuses);
@@ -221,7 +263,13 @@ async function saveAdmin(body: Input) {
   const status = choice(body, "status", "status", module.statuses);
   if (module.id === "leave" && detail.from > detail.to) throw new Invalid("The leave end date must be on or after the start date.");
   if (module.id === "payroll" && Number(detail.deductions) > Number(detail.gross)) throw new Invalid("Deductions cannot exceed gross pay.");
-  if (module.id === "inventory" && !/^\d+$/.test(detail.quantity)) throw new Invalid("Enter a whole number for stock quantity.");
+  if (module.id === "inventory") {
+    if (!/^\d+$/.test(detail.quantity)) throw new Invalid("Enter a whole number for stock quantity.");
+    if (detail.price && (toMinor(detail.price) === null || !detail.priceUnit)) throw new Invalid("Enter a valid PKR price and choose a price unit.");
+  }
+  if (module.id === "staff" && detail.startDate && detail.endDate && detail.endDate < detail.startDate) {
+    throw new Invalid("The agency end date must be on or after the start date.");
+  }
   const staffEmail = module.id === "assignments" ? detail.staffEmail : "";
   if (id) {
     const result = await db.prepare("UPDATE agency_records SET status=?,detail=?,staff_email=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND module=?").bind(status, JSON.stringify(detail), staffEmail, id, module.id).run();

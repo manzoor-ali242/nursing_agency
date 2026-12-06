@@ -4,24 +4,25 @@ import { useRef,useState,type FormEvent } from "react";
 import { Brand } from "@/components/brand";
 import { AdminShift,ShiftTimes } from "@/components/care-shifts";
 import { CareSection,Feedback,formValues,InvoiceRows,QuoteItems,StatusBadge,useCareAction,useCareResource,type CareActions } from "@/components/care-ui";
-import { amountInput,careDate,pkr,toMinor,type AdminCarePlan,type CarePlan,type Quote } from "@/lib/care";
+import { amountInput,careDate,pkr,toMinor,visitAmount,visitLength,type AdminCarePlan,type CarePlan,type Quote } from "@/lib/care";
 
 type Plan = CarePlan | AdminCarePlan;
 type QuoteDraft = { key:string; description:string; quantity:string; unit:string; amount:string };
 
-function QuoteEditor({ plan, actions }: { plan:AdminCarePlan; actions:CareActions }) {
+function QuoteEditor({ plan, actions, open }: { plan:AdminCarePlan; actions:CareActions; open:boolean }) {
   const quote = plan.quote;
   const activeInvoice = plan.invoices.some(invoice => !invoice.voided_at);
   const [items,setItems] = useState<QuoteDraft[]>(() => quote?.items.map((item,index) => ({
     key:String(index),description:item.description,quantity:String(item.quantity),unit:item.unit,amount:amountInput(item.amount_minor),
   })) ?? [{ key:"first", description:plan.request.service, quantity:"1", unit:plan.rate?.unit.toLowerCase() ?? "visit", amount:plan.rate ? amountInput(plan.rate.amount_minor) : "" }]);
+  const [equipmentId,setEquipmentId] = useState("");
   const estimate = items.reduce((total,item) => total + (toMinor(item.amount) ?? 0) * (Number(item.quantity) || 0),0);
   if (activeInvoice || plan.request.status === "Closed") return null;
   function update(key:string, field:keyof Omit<QuoteDraft,"key">, value:string) {
     setItems(current => current.map(item => item.key === key ? { ...item,[field]:value } : item));
   }
-  return <details className="care-edit" open={!quote || undefined}>
-    <summary>{quote ? "Revise and share quote" : "Prepare client quote"}</summary>
+  return <details className="care-edit" open={open || undefined}>
+    <summary>{quote ? "Revise and share quote" : "Prepare a custom quote"}</summary>
     <form className="care-form" onSubmit={event => void actions.perform("share-quote",{ ...formValues(event), id:plan.request.id,revision:quote?.revision ?? 0,items },"Quote shared in the client’s care plan.")}>
       <p className="muted">Specify the billing unit and include any separately agreed supplies, rental or travel charges as line items.</p>
       {items.map((item,index) => <fieldset className="care-quote-line" key={item.key}>
@@ -34,7 +35,18 @@ function QuoteEditor({ plan, actions }: { plan:AdminCarePlan; actions:CareAction
         </div>
         {items.length > 1 && <button type="button" className="text-link inline-button" onClick={() => setItems(current => current.filter(entry => entry.key !== item.key))}>Remove line {index+1}</button>}
       </fieldset>)}
-      <button type="button" className="button button-light" disabled={items.length >= 20} onClick={() => setItems(current => [...current,{ key:crypto.randomUUID(),description:"",quantity:"1",unit:"",amount:"" }])}>Add line item</button>
+      <div className="care-actions"><button type="button" className="button button-light" disabled={items.length >= 20} onClick={() => setItems(current => [...current,{ key:crypto.randomUUID(),description:"",quantity:"1",unit:"",amount:"" }])}>Add line item</button></div>
+      {plan.equipment.length > 0 && <div className="care-inline-form">
+        <label>Equipment from inventory<select value={equipmentId} onChange={event => setEquipmentId(event.target.value)}>
+          <option value="">Select equipment</option>{plan.equipment.map(item => <option key={item.id} value={item.id}>{item.name}{item.amount === null ? "" : ` · ${pkr(item.amount)}`}</option>)}
+        </select></label>
+        <button type="button" className="button button-light" disabled={!equipmentId || items.length >= 20} onClick={() => {
+          const item = plan.equipment.find(entry => entry.id === equipmentId);
+          if (!item) return;
+          setItems(current => [...current,{ key:crypto.randomUUID(),description:item.name,quantity:"1",unit:item.unit?.toLowerCase() || "item",amount:item.amount === null ? "" : amountInput(item.amount) }]);
+          setEquipmentId("");
+        }}>Add equipment to quote</button>
+      </div>}
       <label>Quote terms shown to the client<textarea name="note" maxLength={1400} placeholder="Include the service dates, what the fee covers and any agreed terms." defaultValue={quote?.note} /></label>
       <p className="care-total"><span>Quote total</span><strong>{pkr(estimate)}</strong></p>
       <button className="button button-primary" disabled={actions.busy}>Share quote with client</button>
@@ -43,8 +55,14 @@ function QuoteEditor({ plan, actions }: { plan:AdminCarePlan; actions:CareAction
 }
 
 function QuoteOutput({ quote }: { quote:Quote }) {
+  const status = quote.response_method === "Cancelled by agency" ? "Cancelled" : quote.status;
   return <>
-    <div className="application-meta"><StatusBadge value={quote.status} /><span>Shared {careDate(quote.shared_at)}{quote.response_method && ` · ${quote.response_method}`}</span></div>
+    <div className="application-meta"><StatusBadge value={status} /><span>Shared {careDate(quote.shared_at)}{quote.response_method && ` · ${quote.response_method}`}</span></div>
+    {quote.visit && <dl className="record-details">
+      <div><dt>Visit time</dt><dd><ShiftTimes start={quote.visit.starts_at} end={quote.visit.ends_at} /></dd></div>
+      <div><dt>Duration and rate</dt><dd>{visitLength(quote.visit.minutes)} · {pkr(quote.visit.hourly_minor)}/hour</dd></div>
+      <div><dt>Visit address</dt><dd>{quote.visit.address}</dd></div>
+    </dl>}
     <QuoteItems items={quote.items} total={quote.total_minor} />
     {quote.note && <p className="care-note">{quote.note}</p>}
   </>;
@@ -60,7 +78,7 @@ function QuoteResponse({ plan, actions }: { plan:Plan; actions:CareActions }) {
     const decision = submitter?.value;
     if (decision !== "Accepted" && decision !== "Declined") return;
     void actions.perform("quote-response",{ id:plan.request.id,revision:quote.revision,status:decision,confirmed:fields.confirmed === "on" },
-      decision === "Accepted" ? "Quote accepted." : "Quote declined.");
+      decision === "Accepted" ? quote.visit ? "Quote accepted. The visit is confirmed and the nurse can see it." : "Quote accepted." : "Quote declined.");
   }
   return <form className="care-form" onSubmit={submit}>
     {admin && <label className="care-check"><input type="checkbox" name="confirmed" required />I have confirmed the client’s decision for this total.</label>}
@@ -69,6 +87,48 @@ function QuoteResponse({ plan, actions }: { plan:Plan; actions:CareActions }) {
       <button className="button button-primary" value="Accepted" disabled={actions.busy}>{admin ? "Record acceptance" : `Accept ${pkr(quote.total_minor)} quote`}</button>
     </div>
   </form>;
+}
+
+function HourlyVisitForm({ plan, actions }: { plan:AdminCarePlan; actions:CareActions }) {
+  const suggested = plan.rate?.unit === "Hour" ? amountInput(plan.rate.amount_minor) : "";
+  const [minutes,setMinutes] = useState("60");
+  const [clientRate,setClientRate] = useState(suggested);
+  const [nurseRate,setNurseRate] = useState("");
+  const operation = useRef<string|null>(null);
+  const duration = Number(minutes);
+  const validDuration = Number.isInteger(duration) && duration > 0 && duration <= 1440;
+  const client = toMinor(clientRate);
+  const staff = toMinor(nurseRate);
+  return <CareSection title="Book an hourly visit">
+    <p className="muted">Choose the nurse and start time. The visit is confirmed when the client accepts the quote.</p>
+    {plan.nurses.length ? <form className="care-form" onSubmit={async event => {
+      const form = event.currentTarget;
+      operation.current ??= crypto.randomUUID();
+      if (await actions.perform("offer-hourly-visit",{ ...formValues(event),id:plan.request.id,operation:operation.current,revision:plan.quote?.revision ?? 0 },"Visit quote shared. The nurse’s time is held until the client responds.")) {
+        operation.current = null;
+        form.reset();
+      }
+    }}>
+      <div className="fields-grid">
+        <label>Assigned nurse<select name="staff" required defaultValue=""><option value="" disabled>Select a nurse</option>
+          {plan.nurses.map(nurse => <option key={nurse.id} value={nurse.id}>{nurse.name} · {nurse.email}</option>)}
+        </select></label>
+        <label>Visit start (Karachi)<input type="datetime-local" name="starts" required /></label>
+        <label>Duration (minutes)<input name="minutes" type="number" min={1} max={1440} step={1} required value={minutes} onChange={event => setMinutes(event.target.value)} /></label>
+      </div>
+      <label>Visit address<input name="address" required maxLength={320} defaultValue={plan.request.care_address} placeholder="House or building, street and area" /></label>
+      <div className="visit-rate-grid">
+        <div><label>Client fee per hour (PKR)<input name="clientRate" inputMode="decimal" pattern="[0-9]+(\.[0-9]{1,2})?" required value={clientRate} onChange={event => setClientRate(event.target.value)} /></label>
+          <p>Client visit total <strong>{validDuration && client !== null ? pkr(visitAmount(client,duration)) : "—"}</strong></p></div>
+        <div><label>Nurse pay per hour (PKR)<input name="nurseRate" inputMode="decimal" pattern="[0-9]+(\.[0-9]{1,2})?" required value={nurseRate} onChange={event => setNurseRate(event.target.value)} /></label>
+          <p>Nurse visit pay <strong>{validDuration && staff !== null ? pkr(visitAmount(staff,duration)) : "—"}</strong></p></div>
+      </div>
+      <label>Notes shown to the client (optional)<textarea name="note" maxLength={1400} /></label>
+      <label>Private handover for the assigned nurse (optional)<textarea name="instructions" maxLength={1500} /></label>
+      {plan.quote?.status === "Shared" && <p className="muted">Sharing this booking replaces the previous unaccepted quote.</p>}
+      <button className="button button-primary" disabled={actions.busy}>Share visit quote</button>
+    </form> : <p className="muted">Approve a nurse in Nurse applications to begin booking visits.</p>}
+  </CareSection>;
 }
 
 function AssignShiftForm({ plan, actions }: { plan:AdminCarePlan; actions:CareActions }) {
@@ -93,6 +153,7 @@ function AssignShiftForm({ plan, actions }: { plan:AdminCarePlan; actions:CareAc
         <label>Nurse pay for this shift (PKR)<input name="pay" inputMode="decimal" required pattern="[0-9]+(\.[0-9]{1,2})?" /></label>
         <label>Consecutive shifts (one per day)<input name="days" type="number" defaultValue={1} min={1} max={31} step={1} required /></label>
       </div>
+      <label>Visit address (optional)<input name="address" maxLength={320} defaultValue={plan.request.care_address} /></label>
       <label>Instructions for the assigned nurse<textarea name="instructions" maxLength={1500} placeholder="Share the access or handover information this nurse needs." /></label>
       <button className="button button-primary" disabled={actions.busy}>Assign shift</button>
     </form> : <p className="muted">Approve a nurse in Nurse applications to begin scheduling.</p>}
@@ -103,10 +164,13 @@ export function CarePlanWorkspace({ initial }: { initial:Plan }) {
   const { data,error,reload } = useCareResource<Plan>("plan","&id="+encodeURIComponent(initial.request.id),initial);
   const plan = data ?? initial;
   const actions = useCareAction(reload);
+  const hourly = plan.role === "admin" && plan.shifts.some(shift => shift.status !== "Cancelled" && shift.booking_phase !== null);
+  const canOfferVisit = plan.role === "admin" && ["New","Contacted","Scheduled"].includes(plan.request.status) &&
+    plan.request.service !== "Medical Equipment" && !plan.shifts.some(shift => shift.status !== "Cancelled") && plan.quote?.status !== "Accepted" && !plan.invoices.some(invoice => !invoice.voided_at);
   return <div className="portal-shell">
     <header className="portal-header"><Brand /><a className="button button-light" href="/portal">Care portal</a></header>
     <main className="wrap care-workspace">
-      <div className="portal-heading"><div><p className="eyebrow">CARE PLAN · {plan.request.id.slice(0,8).toUpperCase()}</p><h1>{plan.request.service}</h1><p>{plan.request.area} · {plan.request.timing}</p></div><div className="care-actions">
+      <div className="portal-heading"><div><p className="eyebrow">CARE PLAN · {plan.request.id.slice(0,8).toUpperCase()}</p><h1>{plan.request.service}</h1><p>{[plan.request.area,plan.request.city,plan.request.timing].filter(Boolean).join(" · ")}</p></div><div className="care-actions">
         <StatusBadge value={plan.request.status} />{plan.role === "client" && <a className="button button-light" href="tel:+923092505351">Contact care team</a>}
       </div></div>
       <Feedback error={error || actions.error} message={actions.message} />
@@ -125,27 +189,38 @@ export function CarePlanWorkspace({ initial }: { initial:Plan }) {
           </form>
         </details>}
       </CareSection>}
-      <CareSection title="Care quote">
+      {(plan.request.patient_name || plan.request.care_address || plan.request.care_needs) && <CareSection title="Family intake">
+        <dl className="record-details">
+          <div><dt>Requested by</dt><dd>{plan.request.name}</dd></div>
+          {plan.request.patient_name && <div><dt>Person receiving care</dt><dd>{plan.request.patient_name}</dd></div>}
+          {plan.request.relationship && <div><dt>Requester’s relationship</dt><dd>{plan.request.relationship}</dd></div>}
+          <div><dt>Care location</dt><dd>{[plan.request.care_address,plan.request.area,plan.request.city].filter(Boolean).join(", ")}</dd></div>
+        </dl>
+        {plan.request.care_needs && <p className="care-note"><strong>Support requested</strong><br />{plan.request.care_needs}</p>}
+      </CareSection>}
+      {plan.role === "admin" && canOfferVisit && <HourlyVisitForm plan={plan} actions={actions} />}
+      <CareSection title={plan.quote?.visit ? "Visit quote" : "Care quote"}>
         {plan.quote ? <QuoteOutput quote={plan.quote} /> : <p className="muted">{plan.role === "admin" ? "Share the service fees and terms with the client before billing." : "Your coordinator will share an itemized quote here."}</p>}
         <QuoteResponse plan={plan} actions={actions} />
-        {plan.role === "admin" && <QuoteEditor key={plan.quote?.revision ?? 0} plan={plan} actions={actions} />}
+        {plan.role === "admin" && !hourly && <QuoteEditor key={plan.quote?.revision ?? 0} plan={plan} actions={actions} open={!canOfferVisit && !plan.quote} />}
       </CareSection>
       <CareSection title="Assigned nurses and shifts">
         {plan.role === "admin" ? <>
-          {plan.shifts.filter(shift => shift.status === "Scheduled" && shift.attendance_status === "Not sent").length > 1 &&
+          {plan.shifts.filter(shift => shift.status === "Scheduled" && shift.attendance_status === "Not sent" && shift.booking_phase !== "Awaiting quote").length > 1 &&
             <button className="button button-light care-filter" disabled={actions.busy} onClick={() => void actions.perform("send-request-attendance",{ id:plan.request.id },"Attendance sent for all unsent shifts on this care plan.")}>Send all unsent attendance</button>}
           {plan.shifts.length > 0 && <div className="care-list">{plan.shifts.map(shift => <AdminShift shift={shift} actions={actions} key={shift.id} />)}</div>}
-          <AssignShiftForm plan={plan} actions={actions} />
+          {!hourly && <AssignShiftForm plan={plan} actions={actions} />}
         </> : (plan.shifts.length ? <div className="care-list">{plan.shifts.map(shift => <article className="care-shift" key={shift.id}>
-          <div className="care-card-head"><div><h3>{shift.nurse_name} · {shift.qualification}</h3><p><ShiftTimes start={shift.starts_at} end={shift.ends_at} /></p></div><StatusBadge value={shift.status} /></div>
+          <div className="care-card-head"><div><h3>{shift.nurse_name} · {shift.qualification}</h3><p><ShiftTimes start={shift.starts_at} end={shift.ends_at} />{shift.visit_minutes && ` · ${visitLength(shift.visit_minutes)}`}</p></div><StatusBadge value={shift.status} /></div>
           {shift.verified_in && shift.verified_out && <p>Verified attendance <ShiftTimes start={shift.verified_in} end={shift.verified_out} /></p>}
         </article>)}</div> : <p className="muted">Your coordinator will confirm the nurse and shift here.</p>)}
       </CareSection>
       <CareSection title="Invoices">
         <InvoiceRows rows={plan.invoices} />
+        {plan.role === "admin" && plan.quote?.visit && plan.quote.status === "Shared" && <p className="muted">Issue the client invoice after the visit quote is accepted.</p>}
         {plan.role === "admin" && plan.quote?.status === "Accepted" && !plan.invoices.some(invoice => !invoice.voided_at) && <form className="care-inline-form" onSubmit={event => void actions.perform("issue-invoice",{ ...formValues(event),id:plan.request.id,revision:plan.quote?.revision },"Invoice issued from the accepted quote.")}>
           <label>Payment due date<input type="date" name="dueDate" required /></label>
-          <button className="button button-primary" disabled={actions.busy}>Issue invoice</button>
+          <button className="button button-primary" disabled={actions.busy}>Issue client invoice</button>
         </form>}
       </CareSection>
     </main>

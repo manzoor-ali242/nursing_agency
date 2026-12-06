@@ -3,9 +3,14 @@
 import { useRef,useState } from "react";
 import { Printer } from "lucide-react";
 import { Brand } from "@/components/brand";
+import { ShiftTimes } from "@/components/care-shifts";
 import { CareSection,Feedback,formValues,InvoiceRows,QuoteItems,StatusBadge,useCareAction,useCareResource } from "@/components/care-ui";
 import { services } from "@/lib/agency";
-import { amountInput,careDate,invoiceNumber,invoiceStatus,karachiInput,paymentMethods,pkr,rateUnits,type CareRate,type Invoice,type InvoiceSummary } from "@/lib/care";
+import { amountInput,careDate,invoiceNumber,invoiceStatus,karachiInput,paymentMethods,pkr,rateUnits,visitLength,type CareRate,type Invoice,type InvoiceSummary } from "@/lib/care";
+
+export function PrintCareDocument() {
+  return <button className="button button-primary" type="button" onClick={() => window.print()}><Printer size={17} aria-hidden />Print / Save PDF</button>;
+}
 
 export function ServiceFeesBoard() {
   const { data,error,reload } = useCareResource<{ rows:CareRate[] }>("rates");
@@ -60,7 +65,7 @@ export function InvoiceWorkspace({ initial, admin }: { initial:Invoice; admin:bo
   return <div className="portal-shell invoice-page">
     <header className="portal-header invoice-toolbar"><Brand /><div>
       <a className="button button-light" href={`/portal/care/${invoice.request_id}`}>Care plan</a>
-      <button className="button button-primary" type="button" onClick={() => window.print()}><Printer size={17} aria-hidden />Print / Save PDF</button>
+      <PrintCareDocument />
     </div></header>
     <main className="wrap care-workspace">
       <div className="invoice-toolbar"><Feedback error={error || actions.error} message={actions.message} /></div>
@@ -75,6 +80,12 @@ export function InvoiceWorkspace({ initial, admin }: { initial:Invoice; admin:bo
           <div><dt>Due date</dt><dd>{careDate(invoice.due_date)}</dd></div>
           <div><dt>Care reference</dt><dd>{invoice.request_id.slice(0,8).toUpperCase()}</dd></div>
         </dl>
+        {invoice.visit && <section className="invoice-visit"><h2>Booked nurse visit</h2><dl className="record-details">
+          <div><dt>Assigned nurse</dt><dd>{invoice.visit.nurse_name} · {invoice.visit.qualification}</dd></div>
+          <div><dt>Appointment time</dt><dd><ShiftTimes start={invoice.visit.starts_at} end={invoice.visit.ends_at} /></dd></div>
+          <div><dt>Duration</dt><dd>{visitLength(invoice.visit.minutes)}</dd></div>
+          <div><dt>Client rate</dt><dd>{pkr(invoice.visit.hourly_minor)}/hour</dd></div>
+        </dl></section>}
         <QuoteItems items={invoice.items} total={invoice.total_minor} />
         <dl className="invoice-totals"><div><dt>Payments recorded</dt><dd>{pkr(invoice.paid_minor)}</dd></div>
           <div><dt>Balance due</dt><dd>{invoice.voided_at ? "—" : pkr(balance)}</dd></div></dl>

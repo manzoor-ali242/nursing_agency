@@ -2,7 +2,7 @@
 
 import { CalendarDays, CheckCircle2, Menu, X } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
-import { services, timingOptions } from "@/lib/agency";
+import { patientRelationships, services, timingOptions } from "@/lib/agency";
 
 export function HomeActions() {
   const [open, setOpen] = useState(false);
@@ -12,27 +12,36 @@ export function HomeActions() {
   </div>;
 }
 
-export function CareRequest() {
+export function CareRequest({ standalone = false }: { standalone?: boolean }) {
   const [service, setService] = useState("");
+  const [contact, setContact] = useState<Record<string, FormDataEntryValue>>();
+  const [details, setDetails] = useState<Record<string, FormDataEntryValue>>();
+  const [equipment, setEquipment] = useState("");
   const [result, setResult] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    const requested = new URLSearchParams(window.location.search).get("service");
+    const params = new URLSearchParams(window.location.search);
+    const requested = params.get("service");
     if (services.some(item => item.name === requested)) setService(requested ?? "");
+    if (requested === "Medical Equipment") setEquipment((params.get("equipment") ?? "").slice(0,180));
   }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
+    const values = Object.fromEntries(new FormData(event.currentTarget));
+    if (!standalone && !contact) {
+      setContact(values);
+      return;
+    }
     setBusy(true);
     setError("");
-    const values = Object.fromEntries(new FormData(event.currentTarget));
     try {
       const response = await fetch("/api/agency", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "request", ...values }),
+        body: JSON.stringify({ action: "request", ...contact, ...values }),
       });
       const data = await response.json() as { error?: string; reference?: string };
       if (!response.ok) throw new Error(data.error || "Your request could not be submitted.");
@@ -45,20 +54,41 @@ export function CareRequest() {
     }
   }
 
+  const Heading = standalone ? "h1" : "h2";
+  const showContact = standalone || !contact;
+  const showDetails = standalone || Boolean(contact);
   return <div className="request-card" id="request">
-    <div className="request-title"><span className="icon-tile"><CalendarDays size={21} strokeWidth={1.8} aria-hidden /></span><h2>Request home care</h2></div>
-    {result ? <div className="request-success" role="status"><CheckCircle2 size={36} aria-hidden /><h3>Request received</h3><p>Our care team will call you to discuss availability and next steps.</p><p>Reference <strong>{result}</strong></p><button className="button button-light" type="button" onClick={() => setResult("")}>Send another request</button></div> : <>
-      <p className="request-intro">Share your details and our coordinators will call you.</p>
-      <form onSubmit={submit} className="request-form">
-        <label>Full name<input name="name" autoComplete="name" placeholder="Your name" required maxLength={100} /></label>
-        <label>Phone number<input name="phone" type="tel" autoComplete="tel" placeholder="03XX XXXXXXX" required minLength={7} maxLength={22} /></label>
-        <label>Karachi area<input name="area" autoComplete="address-level3" placeholder="e.g. Korangi" required maxLength={100} /></label>
-        <label>Service<select name="service" value={service} onChange={event => setService(event.target.value)} required><option value="">Select a service</option>{services.map(item => <option key={item.name}>{item.name}</option>)}</select></label>
-        <label className="sr-only" htmlFor="care-timing">When do you need care?</label>
-        <select id="care-timing" name="timing" defaultValue="" required><option value="" disabled>When do you need care?</option>{timingOptions.map(option => <option key={option}>{option}</option>)}</select>
+    <div className="request-title"><span className="icon-tile"><CalendarDays size={21} strokeWidth={1.8} aria-hidden /></span><Heading>Request home care</Heading></div>
+    {result ? <div className="request-success" role="status"><CheckCircle2 size={36} aria-hidden /><h3>Request received</h3><p>Our care team will call you to discuss availability and next steps.</p><p>Reference <strong>{result}</strong></p><button className="button button-light" type="button" onClick={() => { setResult(""); setContact(undefined); setDetails(undefined); }}>Send another request</button></div> : <>
+      <p className="request-intro">{contact && !standalone ? "Tell us who needs care and where the visit will take place." : "Share your details and our coordinators will call you."}</p>
+      <form onSubmit={submit} className="request-form" key={showContact ? "contact" : "details"}>
+        {showContact && <>
+          <label>Your full name<input name="name" autoComplete="name" placeholder="Your name" required maxLength={100} defaultValue={String(contact?.name ?? details?.name ?? "")} /></label>
+          <label>Phone number<input name="phone" type="tel" autoComplete="tel" placeholder="03XX XXXXXXX" required minLength={7} maxLength={22} defaultValue={String(contact?.phone ?? details?.phone ?? "")} /></label>
+          <label>Service<select name="service" value={service} onChange={event => setService(event.target.value)} required><option value="">Select a service</option>{services.map(item => <option key={item.name}>{item.name}</option>)}</select></label>
+          <label>When do you need care?<select name="timing" defaultValue={String(contact?.timing ?? details?.timing ?? "")} required><option value="" disabled>Select timing</option>{timingOptions.map(option => <option key={option}>{option}</option>)}</select></label>
+        </>}
+        {showDetails && <>
+          <label>Person receiving care<input name="patient" required maxLength={110} defaultValue={String(details?.patient ?? "")} /></label>
+          <label>Your relationship<select name="relationship" required defaultValue={String(details?.relationship ?? "")}><option value="">Select a relationship</option>
+            {patientRelationships.map(option => <option key={option}>{option}</option>)}
+          </select></label>
+          <label>City or district<input name="city" required maxLength={100} autoComplete="address-level2" defaultValue={String(details?.city ?? "Karachi")} /></label>
+          <label>Area or neighbourhood<input name="area" required maxLength={100} autoComplete="address-level3" placeholder="e.g. Korangi" defaultValue={String(details?.area ?? "")} /></label>
+          <label className="intake-wide">Care address (optional)<input name="address" autoComplete="street-address" maxLength={320} defaultValue={String(details?.address ?? "")} /></label>
+          <label className="intake-wide">What support do you need? (optional)<textarea name="needs" maxLength={1200} rows={3} defaultValue={String(details?.needs ?? equipment)} /></label>
+        </>}
         <div className="trap" aria-hidden="true"><label>Website<input name="website" tabIndex={-1} autoComplete="off" /></label></div>
         {error && <p className="form-error" role="alert">{error}</p>}
-        <button className="button button-primary" disabled={busy}>{busy ? "Sending…" : "Send care request"}</button>
+        <div className="care-actions intake-wide">
+          {!showContact && <button type="button" className="button button-light" disabled={busy} onClick={event => {
+            const form = event.currentTarget.form;
+            if (form) setDetails({ ...contact,...Object.fromEntries(new FormData(form)) });
+            setContact(undefined);
+            setError("");
+          }}>Back</button>}
+          <button className="button button-primary" disabled={busy}>{busy ? "Sending…" : showDetails ? "Send care request" : "Continue"}</button>
+        </div>
       </form>
     </>}
   </div>;

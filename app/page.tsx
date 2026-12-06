@@ -5,6 +5,7 @@ import { HomeActions, CareRequest } from "@/components/home-actions";
 import { services } from "@/lib/agency";
 import { pkr } from "@/lib/care";
 import { careRates } from "@/lib/care-server";
+import { equipmentListings } from "@/lib/agency-server";
 
 const phone = "+92 309 2505351";
 const phoneLink = "tel:+923092505351";
@@ -21,13 +22,13 @@ const faqs = [
   ["Can I arrange overnight or round-the-clock nursing?", "Yes. Ask for overnight or 24-hour support when you contact us. Our team will confirm staff availability and the shift plan for your location."],
   ["Can I request a male or female nurse?", "Yes. Health Care Station provides both male and female nursing staff. Tell the coordinator your preference when they call."],
   ["How much does home care cost?", "Rates depend on the service, shift length, area and equipment required. The care team will discuss pricing with you before confirming an arrangement."],
-  ["Do you supply equipment for home use?", "Yes. Ask about hospital beds, oxygen equipment, cardiac monitors, BiPAP machines, infusion pumps and wheelchairs. The team will confirm availability and delivery details."],
+  ["Do you supply equipment for home use?", "Yes. Check the equipment list or ask our team what is available. We will confirm the price and delivery details before booking."],
 ];
 
 export const dynamic = "force-dynamic";
 
 export default async function Home() {
-  const rates = await careRates(true).catch(() => []);
+  const [rates,equipment] = await Promise.all([careRates(true).catch(() => []), equipmentListings().catch(() => [])]);
   return <>
     <a className="skip" href="#main-content">Skip to content</a>
     <div className="utility"><div className="wrap utility-inner"><span><MapPin size={15} aria-hidden /> Serving families across Karachi</span><a href={phoneLink}><Phone size={14} aria-hidden /> {phone}</a></div></div>
@@ -38,13 +39,13 @@ export default async function Home() {
     </div></header>
     <main id="main-content">
       <section className="wrap hero" aria-labelledby="hero-title">
-        <div className="hero-photo" role="img" aria-label="Illustration of a home nurse in teal scrubs during a care visit" />
         <div className="hero-copy">
           <p className="eyebrow hero-eyebrow"><span /> HOME HEALTHCARE IN KARACHI</p>
           <h1 id="hero-title">Professional care.<br /><em>Right at home.</em></h1>
           <p className="hero-lede">From skilled nursing to doctor visits and medical equipment, get the support your family needs in the comfort of home.</p>
-          <div className="hero-actions"><a className="button button-primary" href="#services">Explore our services</a><a className="button button-light" href={phoneLink}><Phone size={17} aria-hidden /> Call us</a></div>
+          <div className="hero-actions"><a className="button button-primary" href="#request">Request care</a><a className="button button-light" href={phoneLink}><Phone size={17} aria-hidden /> Call us</a></div>
         </div>
+        <div className="hero-photo" role="img" aria-label="Illustration of a home nurse in teal scrubs during a care visit" />
         <CareRequest />
       </section>
       <section className="wrap trust" aria-label="About Health Care Station">
@@ -69,6 +70,15 @@ export default async function Home() {
           return <div key={service.name}><dt>{service.name}</dt><dd>{rate ? <><strong>From {pkr(rate.amount_minor)}</strong> / {rate.unit.toLowerCase()}{rate.note && <small>{rate.note}</small>}</> : "Request a quote"}</dd></div>;
         })}
       </dl></section>
+      {equipment.length > 0 && <section className="wrap section-space" id="equipment">
+        <div className="section-head"><h2>Equipment for home care</h2><p>Ask our team to confirm availability and delivery.</p></div>
+        <div className="services-grid">{equipment.map(item => <article className="service-card" key={item.id}>
+          <span className="icon-tile"><AgencyIcon name="bed" /></span><h3>{item.name}</h3>
+          {item.description && <p>{item.description}</p>}
+          <p><strong>{item.amount === null ? "Price on request" : `From ${pkr(item.amount)}${item.unit ? ` / ${item.unit.toLowerCase()}` : ""}`}</strong></p>
+          <a className="text-link" href={`/request-care?service=Medical+Equipment&equipment=${encodeURIComponent(item.name)}`}>Ask about this equipment</a>
+        </article>)}</div>
+      </section>}
       <section className="wrap section-space about" id="about">
         <div><p className="eyebrow section-kicker">ABOUT HEALTH CARE STATION</p><h2>Care that fits <em>life at home</em></h2><p>Health Care Station has served families in Karachi since 2014. Our coordinators help match your family with the right nursing staff, home visit or equipment for your situation.</p><a className="button button-primary" href="#request">Talk to the care team</a></div>
         <div className="process-card"><h3>How to arrange care</h3>

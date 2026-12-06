@@ -72,9 +72,9 @@ export function Feedback({ error, message }: { error?: string; message?: string 
 }
 
 export function StatusBadge({ value }: { value: string }) {
-  const color = ["Approved", "Accepted", "Completed", "Paid"].includes(value) ? "green"
+  const color = ["Approved", "Accepted", "Completed", "Paid", "Confirmed visit"].includes(value) ? "green"
     : ["Cancelled", "Declined", "Voided", "Overdue", "Returned"].includes(value) ? "red"
-    : ["Sent", "Submitted", "Shared", "Unpaid", "Part paid"].includes(value) ? "amber" : "plain";
+    : ["Sent", "Submitted", "Shared", "Unpaid", "Part paid", "Awaiting client acceptance", "Payment due"].includes(value) ? "amber" : "plain";
   return <span className={`status status-${color}`}>{value}</span>;
 }
 

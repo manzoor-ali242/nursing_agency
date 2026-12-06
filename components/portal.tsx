@@ -1,21 +1,21 @@
 "use client";
 
-import { CheckCircle2, ChevronDown, CircleAlert, ClipboardList, LogOut, Menu, Plus, Search, X } from "lucide-react";
+import { CheckCircle2, ChevronDown, CircleAlert, ClipboardList, Copy, LogOut, Menu, Plus, Search, X } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { AgencyIcon } from "@/components/agency-icon";
 import { Brand } from "@/components/brand";
 import { CareInvoicesBoard,ServiceFeesBoard } from "@/components/care-billing";
-import { AttendanceBoard,StaffCareShifts } from "@/components/care-shifts";
+import { AttendanceBoard,StaffCareShifts,StaffWorkHistory } from "@/components/care-shifts";
 import { NurseApplicationsPanel } from "@/components/nurse-applications";
 import { NurseProfilePanel } from "@/components/nurse-profile-panel";
-import { modules, requestStatuses, reviewQuestions, reviewStatuses, type AccountRow, type AgencyRecord, type RequestRow, type ReviewRow } from "@/lib/agency";
+import { modules, requestStatuses, reviewQuestions, reviewStatuses, type AccessGrant, type AccountRow, type AgencyRecord, type RequestRow, type ReviewRow } from "@/lib/agency";
 import { readAgency, saveAgency } from "@/lib/agency-client";
 
 type Module = (typeof modules)[number];
 type Counts = { requests: number; reviews: number; accounts: number; records: { id: string; count: number }[] };
 type Shift = { id: string; name: string; date: string; start: string; end: string; area: string; status: string };
 type Row = RequestRow | ReviewRow | AgencyRecord | AccountRow | Shift;
-type Edit = { type: "record"; record?: AgencyRecord } | { type: "request"; record: RequestRow } | { type: "review"; record?: ReviewRow } | { type: "user"; record: AccountRow } | { type: "setup" };
+type Edit = { type: "record"; record?: AgencyRecord } | { type: "request"; record: RequestRow } | { type: "review"; record?: ReviewRow } | { type: "user"; record: AccountRow } | { type: "grant" } | { type: "setup" };
 type Nav = { id: string; name: string; icon: string };
 
 const operational = [
@@ -44,11 +44,11 @@ const staffMenu = [{ id: "my-shifts", name: "My shifts", icon: "calendar" }];
 const nurseProfileNav = { id: "my-nurse-profile", name: "My nurse application", icon: "badge" };
 const descriptions: Record<string, string> = {
   overview: "Manage care, staffing and agency records.",
-  users: "Choose client or staff access for registered accounts.",
+  users: "Add a person by email or change access for an existing account.",
   "my-requests": "Track care requests you sent while signed in.",
   "my-reviews": "Send feedback directly to the care team.",
   "nurse-applications": "Review applications and grant Staff access.",
-  "care-attendance": "Send attendance, review submitted times and record nurse payments.",
+  "care-attendance": "Send attendance, review visit invoices and record nurse payments.",
   "service-fees": "Set optional public starting fees. Confirm each booking’s exact charges in its care quote.",
   "care-invoices": "View client invoices issued from accepted care quotes.",
   "my-invoices": "View issued invoices, payments and balances for your care.",
@@ -76,6 +76,27 @@ function PageTable({ columns, rows, message }: { columns: string[]; rows: ReactN
 
 function NavGroup({ title, items, section, choose }: { title: string; items: Nav[]; section: string; choose: (section: string) => void }) {
   return <div className="nav-group"><p>{title}</p>{items.map(item => <button type="button" key={item.id} onClick={() => choose(item.id)} aria-current={section === item.id ? "page" : undefined}><AgencyIcon name={item.icon} size={18} />{item.name}</button>)}</div>;
+}
+
+function CopyFormLink({ path, label }: { path: string; label: string }) {
+  const [notice,setNotice] = useState("");
+  const [manual,setManual] = useState("");
+  async function copy() {
+    const url = new URL(path,window.location.origin).href;
+    try {
+      await navigator.clipboard.writeText(url);
+      setNotice("Link copied.");
+      setManual("");
+    } catch {
+      setManual(url);
+      setNotice("Select and copy the link below.");
+    }
+  }
+  return <div className="share-form-control">
+    <button className="button button-light" type="button" onClick={() => void copy()}><Copy size={16} aria-hidden />{label}</button>
+    {notice && <span className="muted" role="status">{notice}</span>}
+    {manual && <input type="url" aria-label="Form link" value={manual} readOnly onFocus={event => event.target.select()} />}
+  </div>;
 }
 
 function Dashboard({ counts, choose }: { counts: Counts; choose: (section: string) => void }) {
@@ -117,6 +138,7 @@ function Editor({ edit, module, admin, close, saved }: { edit: Edit; module?: Mo
   const dialog = useRef<HTMLDialogElement>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [showHistory,setShowHistory] = useState(false);
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
@@ -125,12 +147,13 @@ function Editor({ edit, module, admin, close, saved }: { edit: Edit; module?: Mo
   const heading = edit.type === "record" ? (edit.record ? "Edit " : "Add ") + module?.item
     : edit.type === "review" ? (edit.record ? "Staff review" : "Review your care")
     : edit.type === "request" ? "Care request"
-    : edit.type === "user" ? "Edit account access" : "Set up administrator access";
+    : edit.type === "user" ? "Edit account access" : edit.type === "grant" ? "Add portal access" : "Set up administrator access";
 
   function payload(form: FormData): Record<string, unknown> {
     const data = Object.fromEntries(form);
     if (edit.type === "setup") return { action: "claim-owner", code: data.code };
     if (edit.type === "user") return { action: "role", id: edit.record.id, role: data.role };
+    if (edit.type === "grant") return { action: "grant-access", email: data.email, role: data.role };
     if (edit.type === "request") return { action: "request-status", id: edit.record.id, status: data.status, note: data.note };
     if (edit.type === "review" && edit.record) return { action: "review-status", id: edit.record.id, status: data.status, note: data.note };
     if (edit.type === "review") return {
@@ -147,8 +170,10 @@ function Editor({ edit, module, admin, close, saved }: { edit: Edit; module?: Mo
     setPending(true);
     setError("");
     try {
-      await saveAgency(payload(new FormData(event.currentTarget)));
-      saved(edit.type === "review" && !edit.record ? "Review submitted." : edit.type === "setup" ? "Administrator access activated." : "Changes saved.");
+      const result = await saveAgency<{ pending?:boolean }>(payload(new FormData(event.currentTarget)));
+      const message = edit.type === "grant" ? (result.pending ? "Access is ready. Share the portal link and ask them to sign in with this email." : "Account access updated.")
+        : edit.type === "review" && !edit.record ? "Review submitted." : edit.type === "setup" ? "Administrator access activated." : "Changes saved.";
+      saved(message);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Please try again.");
       setPending(false);
@@ -159,6 +184,13 @@ function Editor({ edit, module, admin, close, saved }: { edit: Edit; module?: Mo
     <div className="editor-head"><h2 id="editor-title">{heading}</h2><button type="button" className="button button-light icon-button" aria-label="Close" disabled={pending} onClick={close}><X size={19} aria-hidden /></button></div>
     <form className="editor-form" onSubmit={submit}>
       {edit.type === "setup" && <label>One-time setup code<input name="code" type="password" required maxLength={100} autoComplete="off" /></label>}
+      {edit.type === "grant" && <>
+        <p>Enter the email they will use to sign in. The role takes effect on their first sign-in, or immediately if they already have an account.</p>
+        <div className="fields-grid">
+          <label>Portal email<input name="email" type="email" required maxLength={180} /></label>
+          <label>Role<select name="role"><option value="client">Family / client</option><option value="staff">Nurse / staff</option></select></label>
+        </div>
+      </>}
       {edit.type === "user" && <><p>{edit.record.name} <span className="muted">({edit.record.email})</span></p><label>Role<select name="role" defaultValue={edit.record.role}><option value="client">Client</option><option value="staff">Staff</option></select></label><p className="muted">Staff can view shifts assigned to their portal email. Clients can submit requests and reviews.</p></>}
       {edit.type === "request" && <>
         <dl className="record-details"><div><dt>Reference</dt><dd>{edit.record.id.slice(0, 8).toUpperCase()}</dd></div><div><dt>Name</dt><dd>{edit.record.name}</dd></div><div><dt>Phone</dt><dd><a className="text-link" href={`tel:${edit.record.phone}`}>{edit.record.phone}</a></dd></div><div><dt>Area</dt><dd>{edit.record.area}</dd></div><div><dt>Service</dt><dd>{edit.record.service}</dd></div><div><dt>Timing</dt><dd>{edit.record.timing}</dd></div></dl>
@@ -173,13 +205,22 @@ function Editor({ edit, module, admin, close, saved }: { edit: Edit; module?: Mo
       </> : <ReviewFields />)}
       {edit.type === "record" && module && <>
         <div className="fields-grid">{module.fields.map(field => <label className={field.type === "textarea" ? "full" : undefined} key={field.key}>{field.label}
-          {field.type === "textarea" ? <textarea name={field.key} maxLength={2500} required={!field.optional} defaultValue={edit.record?.detail[field.key]} /> : <input name={field.key} type={field.type ?? "text"} maxLength={180} required={!field.optional} min={field.type === "number" ? 0 : undefined} step={field.type === "number" ? (field.key === "quantity" ? 1 : ".01") : undefined} defaultValue={edit.record?.detail[field.key]} />}
+          {field.options ? <select name={field.key} required={!field.optional} defaultValue={edit.record?.detail[field.key] || (field.key === "visibility" ? "Private" : "")}>
+            {field.key !== "visibility" && <option value="">Select a unit</option>}
+            {field.options.map(option => <option key={option}>{option}</option>)}
+          </select> : field.type === "textarea" ? <textarea name={field.key} maxLength={2500} required={!field.optional} defaultValue={edit.record?.detail[field.key]} /> : <input name={field.key} type={field.type ?? "text"} maxLength={180} required={!field.optional} min={field.type === "number" ? 0 : undefined} step={field.type === "number" ? (field.key === "quantity" ? 1 : ".01") : undefined} defaultValue={edit.record?.detail[field.key]} />}
         </label>)}</div>
         <label>Status<select name="status" defaultValue={edit.record?.status ?? module.statuses[0]}>{module.statuses.map(status => <option key={status}>{status}</option>)}</select></label>
       </>}
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="editor-actions"><button type="button" className="button button-light" disabled={pending} onClick={close}>{showSubmit ? "Cancel" : "Close"}</button>{showSubmit && <button className="button button-primary" disabled={pending}>{pending ? "Saving…" : edit.type === "review" && !edit.record ? "Submit review" : "Save"}</button>}</div>
     </form>
+    {edit.type === "record" && edit.record && module?.id === "staff" && <details className="care-edit staff-history" onToggle={event => {
+      if (event.currentTarget.open) setShowHistory(true);
+    }}>
+      <summary>Work history for the saved profile</summary>
+      {showHistory && <StaffWorkHistory recordId={edit.record.id} />}
+    </details>}
   </dialog>;
 }
 
@@ -189,6 +230,8 @@ export function Portal({ signOut, localAccount, joinNursingTeam }: { signOut: st
   const [section, setSection] = useState("");
   const [revision, setRevision] = useState(0);
   const [rows, setRows] = useState<Row[]>([]);
+  const [grants, setGrants] = useState<AccessGrant[]>([]);
+  const [grantBusy,setGrantBusy] = useState(false);
   const [counts, setCounts] = useState<Counts>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -215,8 +258,9 @@ export function Portal({ signOut, localAccount, joinNursingTeam }: { signOut: st
   useEffect(() => {
     if (!section || dedicatedSections.has(section)) return;
     const controller = new AbortController();
-    readAgency<{ rows?: Row[]; counts?: Counts }>(section, controller.signal).then(data => {
+    readAgency<{ rows?: Row[]; counts?: Counts; grants?:AccessGrant[] }>(section, controller.signal).then(data => {
       setRows(data.rows ?? []);
+      setGrants(data.grants ?? []);
       setCounts(data.counts);
       setLoading(false);
     }).catch(failure => { if (!controller.signal.aborted) { setError(failure.message); setLoading(false); } });
@@ -248,11 +292,25 @@ export function Portal({ signOut, localAccount, joinNursingTeam }: { signOut: st
     setRevision(value => value + 1);
   }
 
+  async function revokeAccess(email: string) {
+    setGrantBusy(true);
+    setNotice("");
+    setError("");
+    try {
+      await saveAgency({ action:"revoke-access-grant",email });
+      await onSaved("Pending access removed.");
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Access could not be removed.");
+    } finally {
+      setGrantBusy(false);
+    }
+  }
+
   const admin = account?.role === "admin";
   const module = modules.find(item => item.id === section);
   const title = [...adminStart, ...operational, ...financial, ...adminEnd, ...clientMenu, ...staffMenu, nurseProfileNav].find(item => item.id === section)?.name ?? "Care portal";
   const filtered = rows.filter(row => JSON.stringify(row).toLowerCase().includes(search.toLowerCase().trim()));
-  const roleLabel = admin ? "Administration" : account?.role === "staff" ? "Staff portal" : "Client portal";
+  const roleLabel = admin ? "Owner administration" : account?.role === "staff" ? "Nurse portal" : "Family portal";
 
   function table() {
     const open = (label: string, value: Edit) => <button className="text-link inline-button" onClick={() => setEdit(value)}>{label}</button>;
@@ -268,7 +326,14 @@ export function Portal({ signOut, localAccount, joinNursingTeam }: { signOut: st
       return <PageTable columns={["Staff member", "Reviewer", "Date", "Status", "Details"]} rows={(filtered as ReviewRow[]).map(row => [row.staff, row.reviewer, dateLabel(row.review_date), badge(row.status), open("View review", { type: "review", record: row })])} message={search ? "No reviews match your search." : "There are no reviews yet."} />;
     }
     if (section === "users") {
-      return <PageTable columns={["Account", "Email", "Role", "Joined", "Access"]} rows={(filtered as AccountRow[]).map(row => [row.name, row.email, badge(row.role), dateLabel(row.created_at), row.role === "admin" ? "Site owner" : open("Change role", { type: "user", record: row })])} message="No accounts match your search." />;
+      return <><PageTable columns={["Account", "Email", "Role", "Joined", "Access"]} rows={(filtered as AccountRow[]).map(row => [row.name, row.email, badge(row.role), dateLabel(row.created_at), row.role === "admin" ? "Site owner" : open("Change role", { type: "user", record: row })])} message="No accounts match your search." />
+        {grants.length > 0 && <section className="pending-access"><h2>Awaiting sign-in</h2>
+          <PageTable columns={["Email","Role","Added","Access"]} rows={grants.filter(grant => grant.email.includes(search.trim().toLowerCase())).map(grant => [
+            grant.email,badge(grant.role),dateLabel(grant.created_at),
+            <button key={grant.email} className="text-link inline-button" type="button" disabled={grantBusy} onClick={() => void revokeAccess(grant.email)}>Remove pending access</button>,
+          ])} message="No pending access matches your search." />
+        </section>}
+      </>;
     }
     if (section === "my-shifts") {
       return <PageTable columns={["Shift", "Date", "Time", "Area", "Status"]} rows={(filtered as Shift[]).map(row => [row.name, dateLabel(row.date), `${row.start}–${row.end}`, row.area, badge(row.status)])} message={search ? "No shifts match your search." : "No shifts are assigned to your account yet."} />;
@@ -307,7 +372,10 @@ export function Portal({ signOut, localAccount, joinNursingTeam }: { signOut: st
           {module && <><a className="button button-light" href={`/api/agency/export?module=${module.id}`}>Export CSV</a><button className="button button-primary" onClick={() => setEdit({ type: "record" })}><Plus size={17} aria-hidden /> Add {module.item}</button></>}
           {section === "assignments" && <button className="button button-light" onClick={() => choose("requests")}>Open client care requests</button>}
           {section === "attendance" && <button className="button button-light" onClick={() => choose("care-attendance")}>Open care attendance</button>}
-          {section === "my-requests" && <a className="button button-primary" href="/#request"><Plus size={17} aria-hidden /> Request care</a>}
+          {section === "nurse-applications" && admin && <CopyFormLink key={section} path="/portal?join=nurse" label="Copy nurse application link" />}
+          {section === "requests" && admin && <CopyFormLink key={section} path="/request-care" label="Copy family intake link" />}
+          {section === "users" && admin && <><CopyFormLink key={section} path="/portal" label="Copy portal link" /><button className="button button-primary" onClick={() => setEdit({ type:"grant" })}><Plus size={17} aria-hidden /> Add portal access</button></>}
+          {section === "my-requests" && <a className="button button-primary" href="/request-care"><Plus size={17} aria-hidden /> Request care</a>}
           {section === "my-reviews" && <button className="button button-primary" onClick={() => setEdit({ type: "review" })}><Plus size={17} aria-hidden /> Write a review</button>}
         </div></div>
         {canSetUp && localAccount === "administrator" && <div className="portal-card setup-panel">

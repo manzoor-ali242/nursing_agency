@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import type { ChatGPTUser } from "@/app/chatgpt-auth";
 import { modules, type AccountRow, type AgencyRecord, type ReviewRow } from "@/lib/agency";
+import { toMinor, type EquipmentListing } from "@/lib/care";
 import { nurseApplicationPageSize, nurseApplicationStatuses, type AdminNurseApplication, type NurseApplication, type NurseApplicationList, type NurseApplicationStatus } from "@/lib/nurse-applications";
 
 const runtime = env as { DB: D1Database; HCS_OWNER_SETUP_CODE?: string };
@@ -10,14 +11,23 @@ export const ownerSetupCode = runtime.HCS_OWNER_SETUP_CODE;
 export async function accountFor(user: ChatGPTUser) {
   const email = user.email.trim().toLowerCase();
   const name = user.fullName?.trim().slice(0, 100) || email;
-  await db.prepare(
-    "INSERT INTO accounts(id,email,name) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET email=excluded.email, name=excluded.name WHERE accounts.email<>excluded.email OR accounts.name<>excluded.name",
-  ).bind(user.userId, email, name).run();
-  return db.prepare(`
-    SELECT a.id, a.email, a.name, a.created_at,
-      CASE WHEN o.account_id IS NOT NULL THEN 'admin' ELSE a.role END AS role
-    FROM accounts a LEFT JOIN owner_access o ON a.id=o.account_id WHERE a.id=?
-  `).bind(user.userId).first<AccountRow>();
+  const [, , account] = await db.batch<AccountRow>([
+    db.prepare(`
+      INSERT INTO accounts(id,email,name,role)
+      VALUES(?1,?2,?3,COALESCE((SELECT role FROM agency_access_grants WHERE email=?2),'client'))
+      ON CONFLICT(id) DO UPDATE SET email=excluded.email,name=excluded.name,
+        role=COALESCE((SELECT role FROM agency_access_grants WHERE email=?2 AND
+          NOT EXISTS(SELECT 1 FROM owner_access WHERE account_id=?1)),accounts.role)
+      WHERE accounts.email<>excluded.email OR accounts.name<>excluded.name
+        OR EXISTS(SELECT 1 FROM agency_access_grants WHERE email=?2)
+    `).bind(user.userId,email,name),
+    db.prepare("DELETE FROM agency_access_grants WHERE email=?").bind(email),
+    db.prepare(`
+      SELECT a.id,a.email,a.name,a.created_at,CASE WHEN o.account_id IS NOT NULL THEN 'admin' ELSE a.role END AS role
+      FROM accounts a LEFT JOIN owner_access o ON a.id=o.account_id WHERE a.id=?
+    `).bind(user.userId),
+  ]);
+  return account.results[0] ?? null;
 }
 
 export async function hasOwner() {
@@ -34,6 +44,17 @@ export async function recordsFor(module: string) {
     "SELECT id,status,detail,created_at FROM agency_records WHERE module=? ORDER BY created_at DESC", module,
   );
   return rows.map(record => ({ ...record, detail: JSON.parse(record.detail) as Record<string, string> }));
+}
+
+export async function equipmentListings(publishedOnly = true): Promise<EquipmentListing[]> {
+  const rows = await all<{ id:string; name:string; price:string | null; unit:string | null; description:string | null }>(`
+    SELECT id,json_extract(detail,'$.name') AS name,json_extract(detail,'$.price') AS price,
+      json_extract(detail,'$.priceUnit') AS unit,json_extract(detail,'$.publicNotes') AS description
+    FROM agency_records WHERE module='inventory' AND status='Available'
+      AND (?=0 OR json_extract(detail,'$.visibility')='Published') AND CAST(json_extract(detail,'$.quantity') AS INTEGER)>0
+    ORDER BY name COLLATE NOCASE,id
+  `, publishedOnly ? 1 : 0);
+  return rows.map(({ id,name,price,unit,description }) => ({ id,name,amount:price ? toMinor(price) : null,unit,description }));
 }
 
 export async function reviewsFor(accountId?: string) {

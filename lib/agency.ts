@@ -2,12 +2,14 @@ export const services = [
   { name: "Home Nursing", icon: "heart", description: "Registered nurses for shift-based or around-the-clock care at home.", detail: "Male and female RN and BSN nursing staff are available by arrangement." },
   { name: "Doctor Home Visits", icon: "stethoscope", description: "Arrange a home consultation with a doctor in Karachi.", detail: "Ask about general medicine, orthopedics, pediatrics, pulmonology, cardiology, neurology and ENT." },
   { name: "Physiotherapy", icon: "activity", description: "In-home physiotherapy for mobility, rehabilitation and recovery.", detail: "The care team can discuss visit frequency and your preferred schedule." },
-  { name: "Medical Equipment", icon: "bed", description: "Request equipment for a more comfortable home care setup.", detail: "Electric and manual beds, oxygen cylinders and concentrators, monitors, BiPAP machines, infusion pumps and wheelchairs." },
+  { name: "Medical Equipment", icon: "bed", description: "Request equipment for a more comfortable home care setup.", detail: "Check the equipment list or contact the care team to ask about availability and delivery." },
   { name: "Tests & Procedures", icon: "flask", description: "Book a nurse visit for injections, ECGs or blood sample collection.", detail: "The team will confirm preparation requirements and availability for your visit." },
   { name: "Elderly & Attendant Care", icon: "users", description: "Day-to-day assistance for older adults who need support at home.", detail: "Talk to the team about mobility, companionship and everyday routines." },
 ] as const;
 
 export const timingOptions = ["As soon as possible", "This week", "I’m planning ahead"] as const;
+export const patientRelationships = ["Self", "Parent", "Spouse or partner", "Child", "Sibling", "Other relative", "Caregiver or representative"] as const;
+export const equipmentUnits = ["Item", "Rental day", "Week", "Month"] as const;
 export const requestStatuses = ["New", "Contacted", "Scheduled", "Completed", "Closed"] as const;
 export const reviewStatuses = ["New", "Reviewed", "Follow-up", "Resolved"] as const;
 
@@ -29,6 +31,7 @@ export type Field = {
   key: string;
   label: string;
   type?: "text" | "email" | "date" | "time" | "number" | "textarea";
+  options?: readonly string[];
   optional?: boolean;
 };
 
@@ -50,7 +53,12 @@ export const modules: Module[] = [
     { key: "name", label: "Patient name" }, { key: "client", label: "Household or caregiver" }, { key: "contact", label: "Emergency contact", optional: true }, { key: "notes", label: "Private care notes", type: "textarea", optional: true },
   ] },
   { id: "staff", name: "Nursing staff", item: "staff profile", icon: "badge", description: "Keep credential, hiring and availability records.", statuses: ["Active", "Onboarding", "Unavailable", "Archived"], fields: [
-    { key: "name", label: "Staff name" }, { key: "email", label: "Portal email", type: "email" }, { key: "phone", label: "Phone" }, { key: "qualification", label: "Qualifications" }, { key: "expiry", label: "Credential expiry", type: "date", optional: true }, { key: "notes", label: "Private onboarding and reference notes", type: "textarea", optional: true },
+    { key: "name", label: "Staff name" }, { key: "email", label: "Portal email", type: "email" }, { key: "phone", label: "Phone" }, { key: "qualification", label: "Qualifications" },
+    { key: "startDate", label: "Agency start date", type: "date", optional: true }, { key: "position", label: "Position", optional: true },
+    { key: "area", label: "Home area", optional: true }, { key: "availability", label: "Availability", optional: true },
+    { key: "registration", label: "Professional registration number", optional: true }, { key: "expiry", label: "Credential expiry", type: "date", optional: true },
+    { key: "emergency", label: "Emergency contact details", optional: true }, { key: "endDate", label: "Agency end date", type: "date", optional: true },
+    { key: "notes", label: "Private onboarding and reference notes", type: "textarea", optional: true },
   ] },
   { id: "assignments", name: "Assignments & roster", item: "assignment", icon: "calendar", description: "Plan care shifts and share schedules with assigned staff.", statuses: ["Scheduled", "In progress", "Completed", "Cancelled"], fields: [
     { key: "name", label: "Service or shift" }, { key: "date", label: "Shift date", type: "date" }, { key: "start", label: "Start time", type: "time" }, { key: "end", label: "End time", type: "time" }, { key: "staffEmail", label: "Assigned staff portal email", type: "email" }, { key: "area", label: "Area" }, { key: "patient", label: "Private patient reference", optional: true }, { key: "notes", label: "Private coordinator notes", type: "textarea", optional: true },
@@ -64,8 +72,12 @@ export const modules: Module[] = [
   { id: "leave", name: "Staff leave", item: "leave record", icon: "calendar", description: "Record leave and update approval decisions.", statuses: ["Pending", "Approved", "Declined"], fields: [
     { key: "name", label: "Staff name" }, { key: "from", label: "Start date", type: "date" }, { key: "to", label: "End date", type: "date" }, { key: "notes", label: "Private leave notes", type: "textarea", optional: true },
   ] },
-  { id: "inventory", name: "Equipment & inventory", item: "inventory item", icon: "bed", description: "Track equipment availability and stock.", statuses: ["Available", "Issued", "Maintenance", "Retired"], fields: [
+  { id: "inventory", name: "Equipment & inventory", item: "inventory item", icon: "bed", description: "Manage stock, equipment prices and the listings families can see.", statuses: ["Available", "Issued", "Maintenance", "Retired"], fields: [
     { key: "name", label: "Item name" }, { key: "sku", label: "SKU or asset reference" }, { key: "quantity", label: "Available quantity", type: "number" }, { key: "location", label: "Storage or issue location" }, { key: "notes", label: "Private inventory notes", type: "textarea", optional: true },
+    { key: "price", label: "Starting price (PKR, optional)", type: "number", optional: true },
+    { key: "priceUnit", label: "Price unit", options: equipmentUnits, optional: true },
+    { key: "visibility", label: "Public equipment listing", options: ["Private", "Published"], optional: true },
+    { key: "publicNotes", label: "Public description", type: "textarea", optional: true },
   ] },
   { id: "invoices", name: "Billing & invoices", item: "invoice", icon: "receipt", description: "Record invoices and track collection status.", statuses: ["Draft", "Issued", "Part paid", "Paid", "Void"], fields: [
     { key: "name", label: "Invoice reference" }, { key: "client", label: "Client account" }, { key: "amount", label: "Total (PKR)", type: "number" }, { key: "due", label: "Due date", type: "date" }, { key: "notes", label: "Line items or billing notes", type: "textarea", optional: true },
@@ -88,6 +100,7 @@ export const modules: Module[] = [
 ];
 
 export type Role = "admin" | "staff" | "client";
+export type AccessGrant = { email: string; role: Exclude<Role, "admin">; created_at: string };
 export type RequestRow = { id: string; name: string; phone: string; area: string; service: string; timing: string; status: string; internal_note?: string; created_at: string };
 export type ReviewRow = { id: string; reviewer: string; staff: string; patient: string; address: string; review_date: string; signature: string; checks: { answer: string; note: string }[]; remarks: string; status: string; internal_note?: string; created_at: string };
 export type AgencyRecord = { id: string; status: string; detail: Record<string, string>; created_at: string };

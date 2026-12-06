@@ -1,8 +1,8 @@
 import { getChatGPTUser } from "@/app/chatgpt-auth";
 import { accountFor, db } from "@/lib/agency-server";
 import { services, type AccountRow } from "@/lib/agency";
-import { karachiInput, paymentMethods, rateUnits, toMinor, type LineItem } from "@/lib/care";
-import { attendanceRows, careInvoiceFor, careInvoices, carePlanFor, careRates, nurseShifts } from "@/lib/care-server";
+import { karachiInput, paymentMethods, rateUnits, toMinor, visitAmount, visitLength, workedMinutes, type LineItem } from "@/lib/care";
+import { attendanceRows, careInvoiceFor, careInvoices, carePlanFor, careRates, employmentStartFor, nurseShifts } from "@/lib/care-server";
 
 export const dynamic = "force-dynamic";
 type Form = Record<string, unknown>;
@@ -91,7 +91,10 @@ export async function GET(request: Request) {
       if (!plan) throw new CareError("Care request not found.", 404);
       return respond(plan);
     }
-    if (section === "my-shifts" && account.role === "staff") return respond({ rows: await nurseShifts(account.id) });
+    if (section === "my-shifts" && account.role === "staff") {
+      const [rows, employmentStart] = await Promise.all([nurseShifts(account.id), employmentStartFor(account.email)]);
+      return respond({ rows, employmentStart });
+    }
     if (section === "invoices" && account.role !== "staff") return respond({ rows: await careInvoices(account) });
     if (section === "invoice" && account.role !== "staff") {
       const invoice = await careInvoiceFor(account, integer(params.get("number")));
@@ -126,10 +129,11 @@ async function shareQuote(body: Form) {
       SELECT id,?,?,?,'Shared' FROM care_requests WHERE id=? AND status<>'Closed' ON CONFLICT(request_id) DO NOTHING
     `).bind(encoded,total,note,id).run()
     : await db.prepare(`
-      UPDATE care_quotes SET items=?,total_minor=?,note=?,status='Shared',revision=revision+1,
-        shared_at=CURRENT_TIMESTAMP,response_method=NULL,responded_at=NULL
+      UPDATE care_quotes SET items=?,total_minor=?,note=?,status='Shared',revision=revision+1,hourly_visit_id=NULL,
+        shared_at=CURRENT_TIMESTAMP,response_method=NULL,responded_at=NULL,response_token=NULL
       WHERE request_id=? AND revision=?
         AND EXISTS(SELECT 1 FROM care_requests r WHERE r.id=care_quotes.request_id AND r.status<>'Closed')
+        AND NOT EXISTS(SELECT 1 FROM care_shifts s WHERE s.id=care_quotes.hourly_visit_id AND s.status<>'Cancelled')
         AND NOT EXISTS(SELECT 1 FROM care_invoices i WHERE i.request_id=care_quotes.request_id AND i.voided_at IS NULL)
     `).bind(encoded,total,note,id,revision).run();
   changed(result, "Reload the care plan before publishing a quote. An active invoice or a closed request can prevent changes.");
@@ -141,11 +145,27 @@ async function quoteResponse(body: Form, account: AccountRow) {
   const id = text(body,"id","care reference",100);
   const status = choice(body,"status","quote response",["Accepted","Declined"]);
   const revision = integer(body.revision);
-  const result = await db.prepare(`
-    UPDATE care_quotes SET status=?1,response_method=?2,responded_at=CURRENT_TIMESTAMP,revision=revision+1
+  const responseMethod = account.role === "admin" ? "Recorded by agency" : "Client portal";
+  const token = crypto.randomUUID();
+  const [result] = await db.batch([db.prepare(`
+    UPDATE care_quotes SET status=?1,response_method=?2,responded_at=CURRENT_TIMESTAMP,revision=revision+1,response_token=?7
     WHERE request_id=?3 AND revision=?4 AND status='Shared'
       AND EXISTS(SELECT 1 FROM care_requests r WHERE r.id=?3 AND r.status<>'Closed' AND (?5=1 OR r.account_id=?6))
-  `).bind(status,account.role === "admin" ? "Recorded by agency" : "Client portal",id,revision,account.role === "admin" ? 1 : 0,account.id).run();
+      AND (hourly_visit_id IS NULL OR EXISTS(
+        SELECT 1 FROM care_shifts s WHERE s.id=care_quotes.hourly_visit_id AND s.status='Scheduled' AND s.booking_phase='Awaiting quote'
+      ))
+  `).bind(status,responseMethod,id,revision,account.role === "admin" ? 1 : 0,account.id,token),db.prepare(`
+    UPDATE care_shifts SET booking_phase=CASE WHEN ?1='Accepted' THEN 'Confirmed' ELSE 'Cancelled' END,
+      status=CASE WHEN ?1='Accepted' THEN 'Scheduled' ELSE 'Cancelled' END,
+      visit_confirmed_at=CASE WHEN ?1='Accepted' THEN CURRENT_TIMESTAMP END
+    WHERE request_id=?2 AND booking_phase='Awaiting quote' AND id=(
+      SELECT hourly_visit_id FROM care_quotes WHERE request_id=?2 AND response_token=?3
+    )
+  `).bind(status,id,token),db.prepare(`
+    UPDATE care_requests SET status='Scheduled' WHERE id=?1 AND status IN ('New','Contacted')
+      AND EXISTS(SELECT 1 FROM care_quotes q JOIN care_shifts s ON s.id=q.hourly_visit_id
+        WHERE q.request_id=?1 AND q.response_token=?2 AND q.status='Accepted' AND s.booking_phase='Confirmed')
+  `).bind(id,token)]);
   changed(result,"This quote is unavailable or has changed. Reload the care plan.");
 }
 
@@ -174,6 +194,76 @@ async function linkClient(body: Form) {
   changed(result,"The request is already linked or the email has no client portal account.");
 }
 
+const nurseAvailableForDates = `
+  NOT EXISTS(
+    SELECT 1 FROM care_shifts s CROSS JOIN dates x
+    WHERE s.staff_id=a.id AND s.status<>'Cancelled' AND s.starts_at<x.ends AND s.ends_at>x.starts
+  )
+  AND NOT EXISTS(
+    SELECT 1 FROM agency_records m CROSS JOIN dates x
+    WHERE m.module='assignments' AND m.staff_email=a.email AND m.status<>'Cancelled'
+      AND strftime('%Y-%m-%dT%H:%M:%fZ',json_extract(m.detail,'$.date')||'T'||json_extract(m.detail,'$.start')||':00+05:00')<x.ends
+      AND strftime('%Y-%m-%dT%H:%M:%fZ',json_extract(m.detail,'$.date')||'T'||json_extract(m.detail,'$.end')||':00+05:00',
+        CASE WHEN json_extract(m.detail,'$.end')<json_extract(m.detail,'$.start') THEN '+1 day' ELSE '+0 days' END)>x.starts
+  )
+`;
+
+async function offerHourlyVisit(body:Form) {
+  const requestId = text(body,"id","care reference",100);
+  const staff = text(body,"staff","assigned nurse",150);
+  const operation = text(body,"operation","submission reference",100);
+  const starts = localTime(text(body,"starts","visit start",16));
+  const minutes = integer(body.minutes,1,1440);
+  const ends = new Date(Date.parse(starts)+minutes*60_000).toISOString();
+  const clientRate = money(body,"clientRate","client hourly fee");
+  const nurseRate = money(body,"nurseRate","nurse hourly pay",0);
+  const clientTotal = visitAmount(clientRate,minutes);
+  if (!clientTotal) throw new CareError("Enter a client rate and duration that give a positive visit total.");
+  const nursePay = visitAmount(nurseRate,minutes);
+  const revision = integer(body.revision,0);
+  const address = text(body,"address","visit address",320);
+  const instructions = text(body,"instructions","nurse instructions",1500,true);
+  const note = text(body,"note","client quote note",1400,true);
+  const [shift,quote] = await db.batch([db.prepare(`
+    WITH dates(starts,ends) AS (VALUES (?4,?5))
+    INSERT INTO care_shifts(id,request_id,staff_id,nurse_name,qualification,starts_at,ends_at,pay_minor,instructions,
+      booking_phase,visit_minutes,client_rate_minor,nurse_rate_minor,visit_address)
+    SELECT ?1,?2,a.id,
+      SUBSTR(COALESCE(n.name,a.name)||' ',1,INSTR(COALESCE(n.name,a.name)||' ',' ')-1),
+      COALESCE(n.qualification,'Nursing staff'),?4,?5,?6,?7,'Awaiting quote',?8,?9,?10,?12
+    FROM accounts a LEFT JOIN nurse_applications n ON n.account_id=a.id AND n.status='Approved'
+    WHERE a.id=?3 AND a.role='staff' AND NOT EXISTS(SELECT 1 FROM owner_access WHERE account_id=a.id)
+      AND EXISTS(SELECT 1 FROM care_requests WHERE id=?2 AND status IN ('New','Contacted','Scheduled'))
+      AND COALESCE((SELECT revision FROM care_quotes WHERE request_id=?2),0)=?11
+      AND NOT EXISTS(SELECT 1 FROM care_quotes WHERE request_id=?2 AND status='Accepted')
+      AND NOT EXISTS(SELECT 1 FROM care_shifts WHERE request_id=?2 AND status<>'Cancelled')
+      AND NOT EXISTS(SELECT 1 FROM care_invoices WHERE request_id=?2 AND voided_at IS NULL)
+      AND ${nurseAvailableForDates}
+    ON CONFLICT(id) DO NOTHING
+  `).bind(operation,requestId,staff,starts,ends,nursePay,instructions,minutes,clientRate,nurseRate,revision,address),db.prepare(`
+    INSERT INTO care_quotes(request_id,items,total_minor,note,status,hourly_visit_id)
+    SELECT r.id,json_array(json_object('description',r.service,'quantity',1,'unit',?1,'amount_minor',?2)),
+      ?2,?3,'Shared',?4
+    FROM care_requests r JOIN care_shifts s ON s.id=?4 AND s.request_id=r.id
+    WHERE r.id=?5 AND s.booking_phase='Awaiting quote'
+      AND COALESCE((SELECT revision FROM care_quotes WHERE request_id=?5),0)=?6
+      AND NOT EXISTS(SELECT 1 FROM care_quotes WHERE hourly_visit_id=?4)
+    ON CONFLICT(request_id) DO UPDATE SET items=excluded.items,total_minor=excluded.total_minor,note=excluded.note,
+      status='Shared',hourly_visit_id=excluded.hourly_visit_id,revision=care_quotes.revision+1,
+      shared_at=CURRENT_TIMESTAMP,response_method=NULL,responded_at=NULL,response_token=NULL
+  `).bind(visitLength(minutes),clientTotal,note,operation,requestId,revision),db.prepare(`
+    UPDATE care_requests SET status='Contacted' WHERE id=?1 AND status='New'
+      AND EXISTS(SELECT 1 FROM care_quotes WHERE request_id=?1 AND hourly_visit_id=?2)
+  `).bind(requestId,operation)]);
+  if (shift.meta.changes && quote.meta.changes) return;
+  const previous = await db.prepare(`
+    SELECT s.id FROM care_shifts s JOIN care_quotes q ON q.hourly_visit_id=s.id
+    WHERE s.id=?1 AND s.request_id=?2 AND s.staff_id=?3 AND s.starts_at=?4 AND s.ends_at=?5
+      AND s.client_rate_minor=?6 AND s.nurse_rate_minor=?7 AND s.instructions=?8 AND q.note=?9 AND s.visit_address=?10
+  `).bind(operation,requestId,staff,starts,ends,clientRate,nurseRate,instructions,note,address).first();
+  if (!previous) throw new CareError("This visit conflicts with an existing booking or the quote has changed. Reload the plan and check the nurse’s availability.",409);
+}
+
 async function assignShift(body: Form) {
   const requestId = text(body,"id","care reference",100);
   const staff = text(body,"staff","assigned nurse",150);
@@ -186,6 +276,7 @@ async function assignShift(body: Form) {
   }
   const pay = money(body,"pay","nurse shift pay",0);
   const instructions = text(body,"instructions","nurse instructions",1500,true);
+  const address = text(body,"address","visit address",320,true);
   const operation = text(body,"operation","submission reference",100);
   const [insert] = await db.batch([
     db.prepare(`
@@ -196,27 +287,18 @@ async function assignShift(body: Form) {
           strftime('%Y-%m-%dT%H:%M:%fZ',ends,'+1 day')
         FROM dates WHERE offset+1<?8
       )
-      INSERT INTO care_shifts(id,request_id,staff_id,nurse_name,qualification,starts_at,ends_at,pay_minor,instructions)
+      INSERT INTO care_shifts(id,request_id,staff_id,nurse_name,qualification,starts_at,ends_at,pay_minor,instructions,visit_address)
       SELECT CASE WHEN d.offset=0 THEN ?1 ELSE ?1||'-'||d.offset END,?2,a.id,
         SUBSTR(COALESCE(n.name,a.name)||' ',1,INSTR(COALESCE(n.name,a.name)||' ',' ')-1),
-        COALESCE(n.qualification,'Nursing staff'),d.starts,d.ends,?6,?7
+        COALESCE(n.qualification,'Nursing staff'),d.starts,d.ends,?6,?7,NULLIF(?9,'')
       FROM accounts a CROSS JOIN dates d LEFT JOIN nurse_applications n ON n.account_id=a.id AND n.status='Approved'
       WHERE a.id=?3 AND a.role='staff' AND NOT EXISTS(SELECT 1 FROM owner_access WHERE account_id=a.id)
         AND EXISTS(SELECT 1 FROM care_requests r WHERE r.id=?2 AND r.status<>'Closed')
         AND NOT EXISTS(SELECT 1 FROM care_shifts prior WHERE prior.id=?1 OR substr(prior.id,1,length(?1)+1)=?1||'-')
-        AND NOT EXISTS(
-          SELECT 1 FROM care_shifts s CROSS JOIN dates x
-          WHERE s.staff_id=a.id AND s.status<>'Cancelled' AND s.starts_at<x.ends AND s.ends_at>x.starts
-        )
-        AND NOT EXISTS(
-          SELECT 1 FROM agency_records m CROSS JOIN dates x
-          WHERE m.module='assignments' AND m.staff_email=a.email AND m.status<>'Cancelled'
-            AND strftime('%Y-%m-%dT%H:%M:%fZ',json_extract(m.detail,'$.date')||'T'||json_extract(m.detail,'$.start')||':00+05:00')<x.ends
-            AND strftime('%Y-%m-%dT%H:%M:%fZ',json_extract(m.detail,'$.date')||'T'||json_extract(m.detail,'$.end')||':00+05:00',
-              CASE WHEN json_extract(m.detail,'$.end')<json_extract(m.detail,'$.start') THEN '+1 day' ELSE '+0 days' END)>x.starts
-        )
+        AND NOT EXISTS(SELECT 1 FROM care_shifts WHERE request_id=?2 AND booking_phase IN ('Awaiting quote','Confirmed') AND status<>'Cancelled')
+        AND ${nurseAvailableForDates}
       ON CONFLICT(id) DO NOTHING
-    `).bind(operation,requestId,staff,starts,ends,pay,instructions,days),
+    `).bind(operation,requestId,staff,starts,ends,pay,instructions,days,address),
     db.prepare(`
       UPDATE care_requests SET status='Scheduled' WHERE id=?1 AND status NOT IN ('Closed','Scheduled')
         AND EXISTS(SELECT 1 FROM care_shifts WHERE id=?2 AND request_id=?1 AND status='Scheduled')
@@ -226,7 +308,8 @@ async function assignShift(body: Form) {
     const previous = await db.prepare(`
       SELECT id FROM care_shifts WHERE id=?1 AND request_id=?2 AND staff_id=?3 AND starts_at=?4 AND ends_at=?5 AND pay_minor=?6 AND instructions=?7
         AND (SELECT COUNT(*) FROM care_shifts p WHERE p.request_id=?2 AND (p.id=?1 OR substr(p.id,1,length(?1)+1)=?1||'-'))=?8
-    `).bind(operation,requestId,staff,starts,ends,pay,instructions,days).first();
+        AND COALESCE(visit_address,'')=?9
+    `).bind(operation,requestId,staff,starts,ends,pay,instructions,days,address).first();
     if (!previous) throw new CareError("The nurse has an overlapping shift, the account is unavailable, or the request is closed.",409);
   }
 }
@@ -238,38 +321,73 @@ async function changeAttendance(body: Form, account: AccountRow, action: string)
   if (action === "clock-in" && account.role === "staff") {
     result = await db.prepare(`
       UPDATE care_shifts SET attendance_status='Checked in',check_in_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),attendance_method='Portal clock'
-      WHERE id=? AND staff_id=? AND status='Scheduled' AND attendance_status='Sent'
+      WHERE id=?1 AND staff_id=?2 AND status='Scheduled' AND attendance_status='Sent'
+        AND NOT EXISTS(SELECT 1 FROM care_shifts WHERE staff_id=?2 AND attendance_status='Checked in')
     `).bind(id,account.id).run();
+    changed(result,"This shift is unavailable, or you already have a visit in progress.");
+    return;
   } else if (action === "clock-out" && account.role === "staff") {
+    const reference = text(body,"reference","nurse invoice reference",100,true);
+    const summary = text(body,"summary","visit summary",1500,true);
     result = await db.prepare(`
-      UPDATE care_shifts SET attendance_status='Submitted',check_out_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+      UPDATE care_shifts SET attendance_status='Submitted',check_out_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+        nurse_invoice_reference=?,visit_summary=?,nurse_invoice_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
       WHERE id=? AND staff_id=? AND status='Scheduled' AND attendance_status='Checked in'
-    `).bind(id,account.id).run();
+    `).bind(reference,summary,id,account.id).run();
   } else if (action === "actual-times" && account.role === "staff") {
     const starts = localTime(text(body,"starts","actual start",16));
     const ends = localTime(text(body,"ends","actual end",16));
     const note = text(body,"note","attendance explanation",1000);
+    const reference = text(body,"reference","nurse invoice reference",100,true);
+    const summary = text(body,"summary","visit summary",1500,true);
     if (ends <= starts || ends > new Date().toISOString()) throw new CareError("Enter completed work times with the end after the start.");
     result = await db.prepare(`
-      UPDATE care_shifts SET attendance_status='Submitted',check_in_at=?,check_out_at=?,staff_note=?,attendance_method='Staff supplied times',review_note=''
+      UPDATE care_shifts SET attendance_status='Submitted',check_in_at=?,check_out_at=?,staff_note=?,attendance_method='Staff supplied times',review_note='',
+        nurse_invoice_reference=?,visit_summary=?,nurse_invoice_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
       WHERE id=? AND staff_id=? AND status='Scheduled' AND attendance_status IN ('Sent','Checked in','Returned')
-    `).bind(starts,ends,note,id,account.id).run();
+    `).bind(starts,ends,note,reference,summary,id,account.id).run();
   } else {
     administrator(account);
     if (action === "send-attendance") {
-      result = await db.prepare("UPDATE care_shifts SET attendance_status='Sent' WHERE id=? AND status='Scheduled' AND attendance_status='Not sent'").bind(id).run();
+      result = await db.prepare(`
+        UPDATE care_shifts SET attendance_status='Sent' WHERE id=? AND status='Scheduled' AND attendance_status='Not sent'
+          AND (booking_phase IS NULL OR booking_phase='Confirmed')
+      `).bind(id).run();
     } else if (action === "cancel-shift") {
-      result = await db.prepare("UPDATE care_shifts SET status='Cancelled' WHERE id=? AND status='Scheduled' AND attendance_status IN ('Not sent','Sent')").bind(id).run();
+      const [cancelled] = await db.batch([db.prepare(`
+        UPDATE care_shifts SET status='Cancelled',booking_phase=CASE WHEN booking_phase IS NOT NULL THEN 'Cancelled' END
+        WHERE id=? AND status='Scheduled' AND attendance_status IN ('Not sent','Sent')
+          AND (booking_phase IS NULL OR NOT EXISTS(
+            SELECT 1 FROM care_invoices i WHERE i.request_id=care_shifts.request_id AND i.voided_at IS NULL
+          ))
+      `).bind(id),db.prepare(`
+        UPDATE care_quotes SET status='Declined',response_method='Cancelled by agency',
+          revision=revision+1,responded_at=CURRENT_TIMESTAMP
+        WHERE hourly_visit_id=?1 AND response_method IS NOT 'Cancelled by agency'
+          AND EXISTS(SELECT 1 FROM care_shifts WHERE id=?1 AND booking_phase='Cancelled')
+      `).bind(id),db.prepare(`
+        UPDATE care_requests SET status='Contacted' WHERE status='Scheduled'
+          AND id=(SELECT request_id FROM care_shifts WHERE id=?1 AND booking_phase='Cancelled')
+          AND NOT EXISTS(SELECT 1 FROM care_shifts WHERE request_id=care_requests.id AND status<>'Cancelled')
+      `).bind(id)]);
+      changed(cancelled,"This visit can only be cancelled before attendance starts and after any active invoice is resolved.");
+      return;
     } else if (action === "approve-attendance" || action === "return-attendance") {
       const approve = action === "approve-attendance";
       const note = text(body,"note","review note",1000,approve);
       const start = text(body,"observedStart","submitted start",35);
       const end = text(body,"observedEnd","submitted end",35);
+      const invoiceAt = text(body,"observedInvoice","invoice submission date",35,true);
+      const minutes = workedMinutes(start,end);
+      if (minutes === null) throw new CareError("The submitted work times must be corrected before approval.");
       result = await db.prepare(`
         UPDATE care_shifts SET attendance_status=?1,status=?2,review_note=?3,
-          approved_at=CASE WHEN ?1='Approved' THEN CURRENT_TIMESTAMP ELSE NULL END
+          approved_at=CASE WHEN ?1='Approved' THEN CURRENT_TIMESTAMP ELSE NULL END,
+          pay_minor=CASE WHEN ?1='Approved' AND nurse_rate_minor IS NOT NULL
+            THEN CAST(round(nurse_rate_minor * ?8 / 60.0) AS INTEGER) ELSE pay_minor END
         WHERE id=?4 AND status='Scheduled' AND attendance_status='Submitted' AND check_in_at=?5 AND check_out_at=?6
-      `).bind(approve ? "Approved" : "Returned",approve ? "Completed" : "Scheduled",note,id,start,end).run();
+          AND COALESCE(nurse_invoice_at,'')=?7
+      `).bind(approve ? "Approved" : "Returned",approve ? "Completed" : "Scheduled",note,id,start,end,invoiceAt,minutes).run();
     } else if (action === "record-payout") {
       const paid = safeDate(text(body,"date","payment date",10));
       if (paid > today()) throw new CareError("Choose a payment date on or before today.");
@@ -291,10 +409,14 @@ async function issueInvoice(body: Form) {
   const due = safeDate(text(body,"dueDate","due date",10));
   if (due < today()) throw new CareError("Choose a due date on or after today.");
   const result = await db.prepare(`
-    INSERT INTO care_invoices(request_id,quote_revision,billed_to,billing_area,items,total_minor,note,due_date)
-    SELECT r.id,q.revision,r.name,r.area,q.items,q.total_minor,q.note,?1
+    INSERT INTO care_invoices(request_id,quote_revision,billed_to,billing_area,items,total_minor,note,due_date,visit_details)
+    SELECT r.id,q.revision,r.name,r.area,q.items,q.total_minor,q.note,?1,
+      CASE WHEN s.id IS NOT NULL THEN json_object('nurse_name',s.nurse_name,'qualification',s.qualification,
+        'starts_at',s.starts_at,'ends_at',s.ends_at,'minutes',s.visit_minutes,'hourly_minor',s.client_rate_minor) END
     FROM care_requests r JOIN care_quotes q ON q.request_id=r.id
+    LEFT JOIN care_shifts s ON s.id=q.hourly_visit_id AND s.booking_phase='Confirmed'
     WHERE r.id=?2 AND q.revision=?3 AND q.status='Accepted'
+      AND (q.hourly_visit_id IS NULL OR s.id IS NOT NULL)
       AND NOT EXISTS(SELECT 1 FROM care_invoices i WHERE i.request_id=r.id AND i.voided_at IS NULL)
   `).bind(due,id,revision).run();
   changed(result,"An accepted quote is required, and this care request can only have one active invoice.");
@@ -361,11 +483,13 @@ export async function POST(request: Request) {
         case "share-quote": await shareQuote(body); break;
         case "save-rate": await saveRate(body); break;
         case "link-client": await linkClient(body); break;
+        case "offer-hourly-visit": await offerHourlyVisit(body); break;
         case "assign-shift": await assignShift(body); break;
         case "send-request-attendance": {
           const id = text(body,"id","care reference",100);
           const sent = await db.prepare(`
             UPDATE care_shifts SET attendance_status='Sent' WHERE request_id=? AND status='Scheduled' AND attendance_status='Not sent'
+              AND (booking_phase IS NULL OR booking_phase='Confirmed')
           `).bind(id).run();
           changed(sent,"There are no unsent attendance checks for this care request.");
           break;
