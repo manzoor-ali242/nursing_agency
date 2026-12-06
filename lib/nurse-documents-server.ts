@@ -65,7 +65,8 @@ function profileFields(body:Fields) {
     field(body,"name","full name",100),phone,field(body,"area","Karachi area",100),
     field(body,"qualification","nursing qualification",120),integer(body.experience,0,65,"number of years of experience"),
     field(body,"specialties","specialties",240,true),field(body,"registration","nursing registration number",100,true),
-    availability,field(body,"remarks","additional notes",1500,true),
+    availability,field(body,"remarks","additional notes",1500,true),field(body,"city","city",100,true),
+    field(body,"homeAddress","home address",320,true),field(body,"languages","languages",180,true),
   ];
 }
 
@@ -116,12 +117,12 @@ function applicationWrite(account:AccountRow,body:Fields,revision:number,approve
   `).bind(token,account.id,revision);
   const values = profileFields(body);
   if (revision === 0) return db.prepare(`
-    INSERT INTO nurse_applications(account_id,name,phone,area,qualification,experience,specialties,registration,availability,remarks,document_submission_token)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(account_id) DO NOTHING
+    INSERT INTO nurse_applications(account_id,name,phone,area,qualification,experience,specialties,registration,availability,remarks,city,home_address,languages,document_submission_token)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(account_id) DO NOTHING
   `).bind(account.id,...values,token);
   return db.prepare(`
     UPDATE nurse_applications SET name=?,phone=?,area=?,qualification=?,experience=?,specialties=?,registration=?,
-      availability=?,remarks=?,document_submission_token=?,status='Pending',revision=revision+1,updated_at=CURRENT_TIMESTAMP
+      availability=?,remarks=?,city=?,home_address=?,languages=?,document_submission_token=?,status='Pending',revision=revision+1,updated_at=CURRENT_TIMESTAMP
     WHERE account_id=? AND revision=? AND status IN ('Pending','Declined')
   `).bind(...values,token,account.id,revision);
 }

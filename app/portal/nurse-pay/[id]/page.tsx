@@ -22,7 +22,7 @@ export default async function NursePayPage({ params }: { params:Promise<{id:stri
   const duration = workedMinutes(shift.verified_in,shift.verified_out);
   return <div className="portal-shell invoice-page">
     <header className="portal-header invoice-toolbar"><Brand /><div>
-      <a className="button button-light" href="/portal">Care portal</a><PrintCareDocument />
+      <a className="button button-light" href={account?.role === "admin" ? "/portal/admin" : "/portal/nurse?view=earnings"}>{account?.role === "admin" ? "Admin portal" : "Nurse earnings"}</a><PrintCareDocument />
     </div></header>
     <main className="wrap care-workspace">
       <article className="portal-card invoice-sheet">

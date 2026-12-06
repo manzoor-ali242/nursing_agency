@@ -5,9 +5,10 @@ import type { AdminCarePlan, AdminCareShift, AttendanceRow, CarePlan, CareRate, 
 const publicShiftFields = `s.id,s.request_id,s.nurse_name,s.qualification,s.starts_at,s.ends_at,s.status,s.visit_minutes,
   CASE WHEN s.attendance_status='Approved' THEN s.check_in_at END AS verified_in,
   CASE WHEN s.attendance_status='Approved' THEN s.check_out_at END AS verified_out`;
-const privateShiftFields = `${publicShiftFields},s.pay_minor,s.attendance_status,s.check_in_at,s.check_out_at,
-  s.attendance_method,s.staff_note,s.review_note,s.paid_at,s.pay_reference,s.instructions,s.booking_phase,s.nurse_rate_minor,s.visit_address,
+const shiftPayFields = `${publicShiftFields},s.pay_minor,s.attendance_status,s.check_in_at,s.check_out_at,
+  s.attendance_method,s.staff_note,s.review_note,s.paid_at,s.pay_reference,s.booking_phase,s.nurse_rate_minor,
   s.nurse_invoice_at,s.nurse_invoice_reference,s.visit_summary`;
+const privateShiftFields = `${shiftPayFields},s.instructions,s.visit_address`;
 const invoiceFields = `i.number,i.request_id,i.billed_to,r.service,i.total_minor,i.issued_at,i.due_date,i.voided_at,
   COALESCE((SELECT SUM(p.amount_minor) FROM care_payments p WHERE p.invoice_number=i.number AND p.reversed_at IS NULL),0) AS paid_minor`;
 
@@ -28,7 +29,7 @@ export async function carePlanFor(account: AccountRow, id: string): Promise<Care
   type Request = AdminCarePlan["request"];
   const request = await db.prepare(`
     SELECT r.id,r.service,r.timing,r.area,r.status,r.name,r.phone,r.account_id,a.email AS account_email,
-      r.city,r.patient_name,r.relationship,r.care_address,r.care_needs
+      r.city,r.patient_name,r.relationship,r.care_address,r.care_needs,r.care_landmark
     FROM care_requests r LEFT JOIN accounts a ON a.id=r.account_id WHERE r.id=?1 AND (?2=1 OR r.account_id=?3)
   `).bind(id, admin ? 1 : 0, account.id).first<Request>();
   if (!request) return null;
@@ -82,10 +83,18 @@ export async function employmentStartFor(email: string) {
 
 export async function nurseShifts(accountId: string) {
   return all<NurseShift>(`
-    SELECT ${privateShiftFields},r.service,r.area
+    SELECT ${shiftPayFields},r.service,r.area,r.city,
+      CASE WHEN s.status<>'Cancelled' THEN r.name END AS family_name,
+      CASE WHEN s.status<>'Cancelled' THEN NULLIF(r.patient_name,'') END AS patient_name,
+      CASE WHEN s.status='Scheduled' THEN NULLIF(r.phone,'') END AS contact_phone,
+      CASE WHEN s.status<>'Cancelled' THEN COALESCE(NULLIF(s.visit_address,''),NULLIF(r.care_address,'')) END AS visit_address,
+      CASE WHEN s.status='Scheduled' AND (s.visit_address IS NULL OR s.visit_address=r.care_address) THEN NULLIF(r.care_landmark,'') END AS landmark,
+      CASE WHEN s.status='Scheduled' THEN NULLIF(r.care_needs,'') END AS care_needs,
+      CASE WHEN s.status<>'Cancelled' THEN s.instructions ELSE '' END AS instructions
     FROM care_shifts s JOIN care_requests r ON r.id=s.request_id WHERE s.staff_id=?
-      AND (s.booking_phase IS NULL OR s.visit_confirmed_at IS NOT NULL)
-    ORDER BY CASE s.status WHEN 'Scheduled' THEN 0 WHEN 'Completed' THEN 1 ELSE 2 END,s.starts_at DESC
+      AND (s.booking_phase IS NULL OR s.booking_phase='Confirmed' OR s.visit_confirmed_at IS NOT NULL)
+    ORDER BY CASE WHEN s.attendance_status='Checked in' THEN 0 WHEN s.status='Scheduled' THEN 1 WHEN s.status='Completed' THEN 2 ELSE 3 END,
+      CASE WHEN s.status='Scheduled' THEN s.starts_at END ASC,s.starts_at DESC,s.id
   `, accountId);
 }
 

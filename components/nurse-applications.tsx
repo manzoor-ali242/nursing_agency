@@ -119,6 +119,9 @@ function NurseReviewDialog({ application, close, saved, refresh }: {
       <dl className="record-details">
         <div><dt>Sign-in email</dt><dd>{application.email}</dd></div>
         <div><dt>Phone</dt><dd><a className="text-link" href={`tel:${application.phone}`}>{application.phone}</a></dd></div>
+        {application.city && <div><dt>City or district</dt><dd>{application.city}</dd></div>}
+        {application.home_address && <div><dt>Home address</dt><dd>{application.home_address}</dd></div>}
+        {application.languages && <div><dt>Languages</dt><dd>{application.languages}</dd></div>}
         <div><dt>Karachi area</dt><dd>{application.area}</dd></div>
         <div><dt>Qualification</dt><dd>{application.qualification}</dd></div>
         <div><dt>Experience</dt><dd>{application.experience} {application.experience === 1 ? "year" : "years"}</dd></div>

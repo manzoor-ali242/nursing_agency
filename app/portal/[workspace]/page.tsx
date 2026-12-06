@@ -1,0 +1,63 @@
+import type { Metadata } from "next";
+import { notFound } from "next/navigation";
+import { chatGPTSignInPath, chatGPTSignOutPath, getChatGPTUser } from "@/app/chatgpt-auth";
+import { AgencyIcon } from "@/components/agency-icon";
+import { Brand } from "@/components/brand";
+import { Portal } from "@/components/portal";
+import { accountFor, hasOwner, ownerSetupCode } from "@/lib/agency-server";
+import { localPreviewAccounts } from "@/lib/local-preview";
+import { portalForRole, portalWorkspaces } from "@/lib/portal";
+
+type Props = {
+  params: Promise<{ workspace: string }>;
+  searchParams: Promise<{ view?: string | string[] }>;
+};
+
+export const dynamic = "force-dynamic";
+
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const { workspace } = await params;
+  const title = workspace === "nurse" || workspace === "family" || workspace === "admin" ? portalWorkspaces[workspace].title : "Care portals";
+  return { title, robots: { index: false, follow: false } };
+}
+
+export default async function WorkspacePage({ params, searchParams }: Props) {
+  const { workspace } = await params;
+  if (workspace !== "nurse" && workspace !== "family" && workspace !== "admin") notFound();
+  const entry = portalWorkspaces[workspace];
+  const view = (await searchParams).view;
+  const profile = workspace === "nurse" && view === "profile";
+  const returnTo = `/portal/${workspace}${profile ? "?view=profile" : ""}`;
+  const user = await getChatGPTUser();
+  const account = user && await accountFor(user);
+  const signOut = chatGPTSignOutPath(returnTo);
+  const preview = process.env.NODE_ENV === "development";
+  if (!account) {
+    const signIn = chatGPTSignInPath(returnTo);
+    const localKey = workspace === "admin" ? "administrator" : workspace;
+    const local = preview && localPreviewAccounts.find(entry => entry.key === localKey);
+    return <main className="signin-page"><div className="signin-card">
+      <Brand /><span className="icon-tile"><AgencyIcon name={entry.icon} size={24} /></span>
+      <h1>{entry.title}</h1>
+      <p>{profile ? "Sign in to complete your nursing application and view its review status." : entry.description}</p>
+      <a className="button button-primary" href={local ? signIn + "&local_account=" + local.key : signIn} target="_top">
+        {local ? `Sign in as ${local.label.toLowerCase()}` : "Continue with ChatGPT"}
+      </a>
+      {workspace === "family" && <a className="text-link" href="/request-care">Fill out a care request</a>}
+      <a className="text-link" href="/portal">All care portals</a>
+    </div></main>;
+  }
+  const canSetUp = workspace === "admin" && account.role !== "admin" && Boolean(ownerSetupCode) && !(await hasOwner());
+  const ownWorkspace = portalForRole(account.role);
+  if (ownWorkspace !== workspace && !(workspace === "nurse" && account.role === "client") && !canSetUp) {
+    return <main className="signin-page"><div className="signin-card">
+      <Brand /><span className="icon-tile"><AgencyIcon name="shield" size={24} /></span>
+      <h1>{entry.title}</h1><p>This account has access to the {portalWorkspaces[ownWorkspace].title.toLowerCase()}.</p>
+      <a className="button button-primary" href={`/portal/${ownWorkspace}`}>Open your portal</a>
+      <a className="text-link" href={signOut} target="_top">Sign out to switch accounts</a>
+    </div></main>;
+  }
+  return <Portal workspace={workspace} account={account} canSetUp={canSetUp} signOut={signOut}
+    initialSection={workspace === "admin" ? (canSetUp ? "" : "overview") : workspace === "family" ? "my-requests"
+      : account.role === "staff" && !profile ? (view === "earnings" ? "my-pay" : "my-shifts") : "my-nurse-profile"} />;
+}

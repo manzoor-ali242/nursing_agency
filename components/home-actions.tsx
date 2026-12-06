@@ -8,7 +8,7 @@ export function HomeActions() {
   const [open, setOpen] = useState(false);
   return <div className="mobile-menu">
     <button className="button button-light icon-button" type="button" aria-label={open ? "Close navigation" : "Open navigation"} aria-expanded={open} aria-controls="mobile-navigation" onClick={() => setOpen(!open)}>{open ? <X size={22} /> : <Menu size={22} />}</button>
-    {open && <nav id="mobile-navigation" className="mobile-panel" aria-label="Mobile navigation" onClick={() => setOpen(false)}><a href="/">Home</a><a href="#services">Services</a><a href="#pricing">Pricing</a><a href="#about">About</a><a href="#contact">Contact</a><a href="/portal?join=nurse">For nurses</a><a href="/portal">Care portal</a><a href="#request">Request care</a></nav>}
+    {open && <nav id="mobile-navigation" className="mobile-panel" aria-label="Mobile navigation" onClick={() => setOpen(false)}><a href="/">Home</a><a href="#services">Services</a><a href="#pricing">Pricing</a><a href="#about">About</a><a href="#contact">Contact</a><a href="/portal/nurse">Nurse portal</a><a href="/portal">Care portals</a><a href="#request">Request care</a></nav>}
   </div>;
 }
 
@@ -59,7 +59,9 @@ export function CareRequest({ standalone = false }: { standalone?: boolean }) {
   const showDetails = standalone || Boolean(contact);
   return <div className="request-card" id="request">
     <div className="request-title"><span className="icon-tile"><CalendarDays size={21} strokeWidth={1.8} aria-hidden /></span><Heading>Request home care</Heading></div>
-    {result ? <div className="request-success" role="status"><CheckCircle2 size={36} aria-hidden /><h3>Request received</h3><p>Our care team will call you to discuss availability and next steps.</p><p>Reference <strong>{result}</strong></p><button className="button button-light" type="button" onClick={() => { setResult(""); setContact(undefined); setDetails(undefined); }}>Send another request</button></div> : <>
+    {result ? <div className="request-success" role="status"><CheckCircle2 size={36} aria-hidden /><h3>Request received</h3><p>Our care team will call you to discuss availability and next steps. Keep your reference handy if you submitted as a guest.</p><p>Reference <strong>{result}</strong></p>
+      <div className="care-actions"><a className="button button-primary" href="/portal/family">Open family portal</a><button className="button button-light" type="button" onClick={() => { setResult(""); setContact(undefined); setDetails(undefined); }}>Send another request</button></div>
+    </div> : <>
       <p className="request-intro">{contact && !standalone ? "Tell us who needs care and where the visit will take place." : "Share your details and our coordinators will call you."}</p>
       <form onSubmit={submit} className="request-form" key={showContact ? "contact" : "details"}>
         {showContact && <>
@@ -75,11 +77,14 @@ export function CareRequest({ standalone = false }: { standalone?: boolean }) {
           </select></label>
           <label>City or district<input name="city" required maxLength={100} autoComplete="address-level2" defaultValue={String(details?.city ?? "Karachi")} /></label>
           <label>Area or neighbourhood<input name="area" required maxLength={100} autoComplete="address-level3" placeholder="e.g. Korangi" defaultValue={String(details?.area ?? "")} /></label>
-          <label className="intake-wide">Care address (optional)<input name="address" autoComplete="street-address" maxLength={320} defaultValue={String(details?.address ?? "")} /></label>
+          <label className="intake-wide">Full visit or delivery address<input name="address" autoComplete="street-address" required maxLength={320}
+            placeholder="House or flat number, building and street" defaultValue={String(details?.address ?? "")} /></label>
+          <label className="intake-wide">Landmark or access directions (optional)<input name="landmark" maxLength={220} placeholder="e.g. Gate B, second floor, near the pharmacy" defaultValue={String(details?.landmark ?? "")} /></label>
           <label className="intake-wide">What support do you need? (optional)<textarea name="needs" maxLength={1200} rows={3} defaultValue={String(details?.needs ?? equipment)} /></label>
         </>}
         <div className="trap" aria-hidden="true"><label>Website<input name="website" tabIndex={-1} autoComplete="off" /></label></div>
         {error && <p className="form-error" role="alert">{error}</p>}
+        {showDetails && <p className="intake-wide muted intake-privacy">The assigned nurse can see your visit address and contact number to arrange the visit.</p>}
         <div className="care-actions intake-wide">
           {!showContact && <button type="button" className="button button-light" disabled={busy} onClick={event => {
             const form = event.currentTarget.form;

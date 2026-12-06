@@ -90,7 +90,10 @@ export async function GET(request: Request) {
       return json({ account, canSetUp: Boolean(ownerSetupCode) && account.role !== "admin" && !(await hasOwner()) });
     }
     if (section === "my-requests" && account.role === "client") {
-      return json({ rows: await all<RequestRow>("SELECT id,name,phone,area,service,timing,status,created_at FROM care_requests WHERE account_id=? ORDER BY created_at DESC", account.id) });
+      return json({ rows: await all<RequestRow>(`
+        SELECT r.id,r.name,r.phone,r.area,r.city,r.patient_name,r.service,r.timing,r.status,r.created_at,q.status AS quote_status
+        FROM care_requests r LEFT JOIN care_quotes q ON q.request_id=r.id WHERE r.account_id=? ORDER BY r.created_at DESC
+      `, account.id) });
     }
     if (section === "my-reviews" && account.role === "client") return json({ rows: await reviewsFor(account.id) });
     if (section === "my-nurse-profile" && account.role !== "admin") {
@@ -108,7 +111,7 @@ export async function GET(request: Request) {
     requireAdmin(account);
     if (section === "nurse-applications") return json(await nurseApplicationList(params));
     if (section === "overview") return json({ counts: await agencyCounts() });
-    if (section === "requests") return json({ rows: await all<RequestRow>("SELECT id,name,phone,area,service,timing,status,internal_note,created_at FROM care_requests ORDER BY created_at DESC") });
+    if (section === "requests") return json({ rows: await all<RequestRow>("SELECT id,name,phone,area,city,patient_name,service,timing,status,internal_note,created_at FROM care_requests ORDER BY created_at DESC") });
     if (section === "reviews") return json({ rows: await reviewsFor() });
     if (section === "users") {
       const [rows, grants] = await Promise.all([
@@ -140,21 +143,22 @@ async function requestCare(body: Input, account: AccountRow | null) {
   const name = field(body, "name", "name", 100);
   const phone = phoneNumber(body);
   const area = field(body, "area", "area", 100);
-  const city = field(body, "city", "city or district", 100, true);
-  const patient = field(body, "patient", "name of the person receiving care", 110, true);
-  const relationship = body.relationship ? choice(body, "relationship", "relationship to patient", patientRelationships) : "";
-  const address = field(body, "address", "care address", 320, true);
+  const city = field(body, "city", "city or district", 100);
+  const patient = field(body, "patient", "name of the person receiving care", 110);
+  const relationship = choice(body, "relationship", "relationship to the person receiving care", patientRelationships);
+  const address = field(body, "address", "street address including the house or flat", 320);
+  const landmark = field(body, "landmark", "landmark or access directions", 220, true);
   const needs = field(body, "needs", "care needs", 1200, true);
   const service = choice(body, "service", "service", services.map(option => option.name));
   const timing = choice(body, "timing", "timing", timingOptions);
   if (body.website) throw new Invalid("Please submit the form again.");
   const owner = account?.role === "client" ? account.id : null;
   const result = await db.prepare(`
-    INSERT INTO care_requests(id,account_id,name,phone,area,service,timing,city,patient_name,relationship,care_address,care_needs)
-    SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE (
+    INSERT INTO care_requests(id,account_id,name,phone,area,service,timing,city,patient_name,relationship,care_address,care_needs,care_landmark)
+    SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE (
       SELECT COUNT(*) FROM care_requests WHERE (phone=? OR account_id=?) AND created_at>=datetime('now','-1 hour')
     )<5
-  `).bind(id, owner, name, phone, area, service, timing, city, patient, relationship, address, needs, phone, owner).run();
+  `).bind(id, owner, name, phone, area, service, timing, city, patient, relationship, address, needs, landmark, phone, owner).run();
   if (!result.meta.changes) throw new Invalid("You’ve sent several requests recently. Please call the care team for help.", 429);
   return json({ reference: id.slice(0, 8).toUpperCase() }, 201);
 }

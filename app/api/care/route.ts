@@ -126,17 +126,30 @@ async function shareQuote(body: Form) {
   const result = revision === 0
     ? await db.prepare(`
       INSERT INTO care_quotes(request_id,items,total_minor,note,status)
-      SELECT id,?,?,?,'Shared' FROM care_requests WHERE id=? AND status<>'Closed' ON CONFLICT(request_id) DO NOTHING
+      SELECT id,?,?,?,'Shared' FROM care_requests WHERE id=? AND status<>'Closed' AND trim(care_address)<>''
+      ON CONFLICT(request_id) DO NOTHING
     `).bind(encoded,total,note,id).run()
     : await db.prepare(`
       UPDATE care_quotes SET items=?,total_minor=?,note=?,status='Shared',revision=revision+1,hourly_visit_id=NULL,
         shared_at=CURRENT_TIMESTAMP,response_method=NULL,responded_at=NULL,response_token=NULL
       WHERE request_id=? AND revision=?
-        AND EXISTS(SELECT 1 FROM care_requests r WHERE r.id=care_quotes.request_id AND r.status<>'Closed')
+        AND EXISTS(SELECT 1 FROM care_requests r WHERE r.id=care_quotes.request_id AND r.status<>'Closed' AND trim(r.care_address)<>'')
         AND NOT EXISTS(SELECT 1 FROM care_shifts s WHERE s.id=care_quotes.hourly_visit_id AND s.status<>'Cancelled')
         AND NOT EXISTS(SELECT 1 FROM care_invoices i WHERE i.request_id=care_quotes.request_id AND i.voided_at IS NULL)
     `).bind(encoded,total,note,id,revision).run();
-  changed(result, "Reload the care plan before publishing a quote. An active invoice or a closed request can prevent changes.");
+  changed(result, "Confirm the visit address and reload the care plan. An active invoice or a closed request can prevent changes.");
+}
+
+async function completeVisitAddress(body: Form) {
+  const id = text(body,"id","care reference",100);
+  const address = text(body,"address","street address including the house or flat",320);
+  const city = text(body,"city","city or district",100);
+  const landmark = text(body,"landmark","landmark or access directions",220,true);
+  const result = await db.prepare(`
+    UPDATE care_requests SET care_address=?,city=?,care_landmark=?
+    WHERE id=? AND status<>'Closed' AND trim(care_address)=''
+  `).bind(address,city,landmark,id).run();
+  changed(result,"The request is closed or its address has already been entered.");
 }
 
 async function quoteResponse(body: Form, account: AccountRow) {
@@ -233,7 +246,7 @@ async function offerHourlyVisit(body:Form) {
       COALESCE(n.qualification,'Nursing staff'),?4,?5,?6,?7,'Awaiting quote',?8,?9,?10,?12
     FROM accounts a LEFT JOIN nurse_applications n ON n.account_id=a.id AND n.status='Approved'
     WHERE a.id=?3 AND a.role='staff' AND NOT EXISTS(SELECT 1 FROM owner_access WHERE account_id=a.id)
-      AND EXISTS(SELECT 1 FROM care_requests WHERE id=?2 AND status IN ('New','Contacted','Scheduled'))
+      AND EXISTS(SELECT 1 FROM care_requests WHERE id=?2 AND status IN ('New','Contacted','Scheduled') AND trim(care_address)<>'')
       AND COALESCE((SELECT revision FROM care_quotes WHERE request_id=?2),0)=?11
       AND NOT EXISTS(SELECT 1 FROM care_quotes WHERE request_id=?2 AND status='Accepted')
       AND NOT EXISTS(SELECT 1 FROM care_shifts WHERE request_id=?2 AND status<>'Cancelled')
@@ -290,10 +303,11 @@ async function assignShift(body: Form) {
       INSERT INTO care_shifts(id,request_id,staff_id,nurse_name,qualification,starts_at,ends_at,pay_minor,instructions,visit_address)
       SELECT CASE WHEN d.offset=0 THEN ?1 ELSE ?1||'-'||d.offset END,?2,a.id,
         SUBSTR(COALESCE(n.name,a.name)||' ',1,INSTR(COALESCE(n.name,a.name)||' ',' ')-1),
-        COALESCE(n.qualification,'Nursing staff'),d.starts,d.ends,?6,?7,NULLIF(?9,'')
-      FROM accounts a CROSS JOIN dates d LEFT JOIN nurse_applications n ON n.account_id=a.id AND n.status='Approved'
+        COALESCE(n.qualification,'Nursing staff'),d.starts,d.ends,?6,?7,COALESCE(NULLIF(?9,''),r.care_address)
+      FROM accounts a CROSS JOIN dates d JOIN care_requests r ON r.id=?2
+      LEFT JOIN nurse_applications n ON n.account_id=a.id AND n.status='Approved'
       WHERE a.id=?3 AND a.role='staff' AND NOT EXISTS(SELECT 1 FROM owner_access WHERE account_id=a.id)
-        AND EXISTS(SELECT 1 FROM care_requests r WHERE r.id=?2 AND r.status<>'Closed')
+        AND r.status<>'Closed' AND trim(COALESCE(NULLIF(?9,''),r.care_address))<>''
         AND NOT EXISTS(SELECT 1 FROM care_shifts prior WHERE prior.id=?1 OR substr(prior.id,1,length(?1)+1)=?1||'-')
         AND NOT EXISTS(SELECT 1 FROM care_shifts WHERE request_id=?2 AND booking_phase IN ('Awaiting quote','Confirmed') AND status<>'Cancelled')
         AND ${nurseAvailableForDates}
@@ -308,7 +322,7 @@ async function assignShift(body: Form) {
     const previous = await db.prepare(`
       SELECT id FROM care_shifts WHERE id=?1 AND request_id=?2 AND staff_id=?3 AND starts_at=?4 AND ends_at=?5 AND pay_minor=?6 AND instructions=?7
         AND (SELECT COUNT(*) FROM care_shifts p WHERE p.request_id=?2 AND (p.id=?1 OR substr(p.id,1,length(?1)+1)=?1||'-'))=?8
-        AND COALESCE(visit_address,'')=?9
+        AND (?9='' OR COALESCE(visit_address,'')=?9)
     `).bind(operation,requestId,staff,starts,ends,pay,instructions,days,address).first();
     if (!previous) throw new CareError("The nurse has an overlapping shift, the account is unavailable, or the request is closed.",409);
   }
@@ -415,11 +429,11 @@ async function issueInvoice(body: Form) {
         'starts_at',s.starts_at,'ends_at',s.ends_at,'minutes',s.visit_minutes,'hourly_minor',s.client_rate_minor) END
     FROM care_requests r JOIN care_quotes q ON q.request_id=r.id
     LEFT JOIN care_shifts s ON s.id=q.hourly_visit_id AND s.booking_phase='Confirmed'
-    WHERE r.id=?2 AND q.revision=?3 AND q.status='Accepted'
+    WHERE r.id=?2 AND q.revision=?3 AND q.status='Accepted' AND trim(r.care_address)<>''
       AND (q.hourly_visit_id IS NULL OR s.id IS NOT NULL)
       AND NOT EXISTS(SELECT 1 FROM care_invoices i WHERE i.request_id=r.id AND i.voided_at IS NULL)
   `).bind(due,id,revision).run();
-  changed(result,"An accepted quote is required, and this care request can only have one active invoice.");
+  changed(result,"Confirm the visit address and accepted quote. This care request can have one active invoice.");
 }
 
 async function recordPayment(body: Form) {
@@ -481,6 +495,7 @@ export async function POST(request: Request) {
       administrator(account);
       switch (action) {
         case "share-quote": await shareQuote(body); break;
+        case "complete-visit-address": await completeVisitAddress(body); break;
         case "save-rate": await saveRate(body); break;
         case "link-client": await linkClient(body); break;
         case "offer-hourly-visit": await offerHourlyVisit(body); break;

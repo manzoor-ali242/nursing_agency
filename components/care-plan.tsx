@@ -4,7 +4,7 @@ import { useRef,useState,type FormEvent } from "react";
 import { Brand } from "@/components/brand";
 import { AdminShift,ShiftTimes } from "@/components/care-shifts";
 import { CareSection,Feedback,formValues,InvoiceRows,QuoteItems,StatusBadge,useCareAction,useCareResource,type CareActions } from "@/components/care-ui";
-import { amountInput,careDate,pkr,toMinor,visitAmount,visitLength,type AdminCarePlan,type CarePlan,type Quote } from "@/lib/care";
+import { amountInput,careDate,careLocation,pkr,toMinor,visitAmount,visitLength,type AdminCarePlan,type CarePlan,type Quote } from "@/lib/care";
 
 type Plan = CarePlan | AdminCarePlan;
 type QuoteDraft = { key:string; description:string; quantity:string; unit:string; amount:string };
@@ -153,7 +153,7 @@ function AssignShiftForm({ plan, actions }: { plan:AdminCarePlan; actions:CareAc
         <label>Nurse pay for this shift (PKR)<input name="pay" inputMode="decimal" required pattern="[0-9]+(\.[0-9]{1,2})?" /></label>
         <label>Consecutive shifts (one per day)<input name="days" type="number" defaultValue={1} min={1} max={31} step={1} required /></label>
       </div>
-      <label>Visit address (optional)<input name="address" maxLength={320} defaultValue={plan.request.care_address} /></label>
+      <label>Visit address<input name="address" required maxLength={320} defaultValue={plan.request.care_address} /></label>
       <label>Instructions for the assigned nurse<textarea name="instructions" maxLength={1500} placeholder="Share the access or handover information this nurse needs." /></label>
       <button className="button button-primary" disabled={actions.busy}>Assign shift</button>
     </form> : <p className="muted">Approve a nurse in Nurse applications to begin scheduling.</p>}
@@ -165,10 +165,11 @@ export function CarePlanWorkspace({ initial }: { initial:Plan }) {
   const plan = data ?? initial;
   const actions = useCareAction(reload);
   const hourly = plan.role === "admin" && plan.shifts.some(shift => shift.status !== "Cancelled" && shift.booking_phase !== null);
-  const canOfferVisit = plan.role === "admin" && ["New","Contacted","Scheduled"].includes(plan.request.status) &&
+  const hasAddress = Boolean(plan.request.care_address.trim());
+  const canOfferVisit = plan.role === "admin" && hasAddress && ["New","Contacted","Scheduled"].includes(plan.request.status) &&
     plan.request.service !== "Medical Equipment" && !plan.shifts.some(shift => shift.status !== "Cancelled") && plan.quote?.status !== "Accepted" && !plan.invoices.some(invoice => !invoice.voided_at);
   return <div className="portal-shell">
-    <header className="portal-header"><Brand /><a className="button button-light" href="/portal">Care portal</a></header>
+    <header className="portal-header"><Brand /><a className="button button-light" href={plan.role === "admin" ? "/portal/admin" : "/portal/family"}>{plan.role === "admin" ? "Admin portal" : "Family portal"}</a></header>
     <main className="wrap care-workspace">
       <div className="portal-heading"><div><p className="eyebrow">CARE PLAN · {plan.request.id.slice(0,8).toUpperCase()}</p><h1>{plan.request.service}</h1><p>{[plan.request.area,plan.request.city,plan.request.timing].filter(Boolean).join(" · ")}</p></div><div className="care-actions">
         <StatusBadge value={plan.request.status} />{plan.role === "client" && <a className="button button-light" href="tel:+923092505351">Contact care team</a>}
@@ -189,27 +190,39 @@ export function CarePlanWorkspace({ initial }: { initial:Plan }) {
           </form>
         </details>}
       </CareSection>}
-      {(plan.request.patient_name || plan.request.care_address || plan.request.care_needs) && <CareSection title="Family intake">
+      <CareSection title="Family intake and visit location">
         <dl className="record-details">
           <div><dt>Requested by</dt><dd>{plan.request.name}</dd></div>
           {plan.request.patient_name && <div><dt>Person receiving care</dt><dd>{plan.request.patient_name}</dd></div>}
           {plan.request.relationship && <div><dt>Requester’s relationship</dt><dd>{plan.request.relationship}</dd></div>}
-          <div><dt>Care location</dt><dd>{[plan.request.care_address,plan.request.area,plan.request.city].filter(Boolean).join(", ")}</dd></div>
+          <div><dt>Area and city</dt><dd>{careLocation(null,plan.request.area,plan.request.city)}</dd></div>
+          {hasAddress && <div><dt>Visit or delivery address</dt><dd>{plan.request.care_address}</dd></div>}
+          {plan.request.care_landmark && <div><dt>Landmark or directions</dt><dd>{plan.request.care_landmark}</dd></div>}
         </dl>
         {plan.request.care_needs && <p className="care-note"><strong>Support requested</strong><br />{plan.request.care_needs}</p>}
-      </CareSection>}
+        {!hasAddress && (plan.role === "admin" && plan.request.status !== "Closed" ? <form className="care-form" onSubmit={event =>
+          void actions.perform("complete-visit-address",{ ...formValues(event),id:plan.request.id },"Visit address saved.")}>
+          <p className="muted">Confirm the full address with the family before preparing a quote or scheduling care.</p>
+          <div className="fields-grid">
+            <label>Street, house or flat<input name="address" required maxLength={320} defaultValue={plan.quote?.visit?.address ?? ""} /></label>
+            <label>City or district<input name="city" required maxLength={100} defaultValue={plan.request.city || "Karachi"} /></label>
+          </div>
+          <label>Landmark or directions (optional)<input name="landmark" maxLength={220} /></label>
+          <button className="button button-primary" disabled={actions.busy}>Save visit address</button>
+        </form> : plan.role === "client" && <p className="muted">Your coordinator will contact you to confirm the full address.</p>)}
+      </CareSection>
       {plan.role === "admin" && canOfferVisit && <HourlyVisitForm plan={plan} actions={actions} />}
       <CareSection title={plan.quote?.visit ? "Visit quote" : "Care quote"}>
         {plan.quote ? <QuoteOutput quote={plan.quote} /> : <p className="muted">{plan.role === "admin" ? "Share the service fees and terms with the client before billing." : "Your coordinator will share an itemized quote here."}</p>}
         <QuoteResponse plan={plan} actions={actions} />
-        {plan.role === "admin" && !hourly && <QuoteEditor key={plan.quote?.revision ?? 0} plan={plan} actions={actions} open={!canOfferVisit && !plan.quote} />}
+        {plan.role === "admin" && hasAddress && !hourly && <QuoteEditor key={plan.quote?.revision ?? 0} plan={plan} actions={actions} open={!canOfferVisit && !plan.quote} />}
       </CareSection>
       <CareSection title="Assigned nurses and shifts">
         {plan.role === "admin" ? <>
           {plan.shifts.filter(shift => shift.status === "Scheduled" && shift.attendance_status === "Not sent" && shift.booking_phase !== "Awaiting quote").length > 1 &&
             <button className="button button-light care-filter" disabled={actions.busy} onClick={() => void actions.perform("send-request-attendance",{ id:plan.request.id },"Attendance sent for all unsent shifts on this care plan.")}>Send all unsent attendance</button>}
           {plan.shifts.length > 0 && <div className="care-list">{plan.shifts.map(shift => <AdminShift shift={shift} actions={actions} key={shift.id} />)}</div>}
-          {!hourly && <AssignShiftForm plan={plan} actions={actions} />}
+          {hasAddress && !hourly && <AssignShiftForm plan={plan} actions={actions} />}
         </> : (plan.shifts.length ? <div className="care-list">{plan.shifts.map(shift => <article className="care-shift" key={shift.id}>
           <div className="care-card-head"><div><h3>{shift.nurse_name} · {shift.qualification}</h3><p><ShiftTimes start={shift.starts_at} end={shift.ends_at} />{shift.visit_minutes && ` · ${visitLength(shift.visit_minutes)}`}</p></div><StatusBadge value={shift.status} /></div>
           {shift.verified_in && shift.verified_out && <p>Verified attendance <ShiftTimes start={shift.verified_in} end={shift.verified_out} /></p>}
@@ -218,7 +231,7 @@ export function CarePlanWorkspace({ initial }: { initial:Plan }) {
       <CareSection title="Invoices">
         <InvoiceRows rows={plan.invoices} />
         {plan.role === "admin" && plan.quote?.visit && plan.quote.status === "Shared" && <p className="muted">Issue the client invoice after the visit quote is accepted.</p>}
-        {plan.role === "admin" && plan.quote?.status === "Accepted" && !plan.invoices.some(invoice => !invoice.voided_at) && <form className="care-inline-form" onSubmit={event => void actions.perform("issue-invoice",{ ...formValues(event),id:plan.request.id,revision:plan.quote?.revision },"Invoice issued from the accepted quote.")}>
+        {plan.role === "admin" && hasAddress && plan.quote?.status === "Accepted" && !plan.invoices.some(invoice => !invoice.voided_at) && <form className="care-inline-form" onSubmit={event => void actions.perform("issue-invoice",{ ...formValues(event),id:plan.request.id,revision:plan.quote?.revision },"Invoice issued from the accepted quote.")}>
           <label>Payment due date<input type="date" name="dueDate" required /></label>
           <button className="button button-primary" disabled={actions.busy}>Issue client invoice</button>
         </form>}

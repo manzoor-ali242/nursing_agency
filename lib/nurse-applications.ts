@@ -27,6 +27,9 @@ export type NurseApplication = {
   name: string;
   phone: string;
   area: string;
+  city: string;
+  home_address: string;
+  languages: string;
   qualification: string;
   experience: number;
   specialties: string;

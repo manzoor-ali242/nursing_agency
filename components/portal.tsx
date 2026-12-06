@@ -10,9 +10,10 @@ import { NurseApplicationsPanel } from "@/components/nurse-applications";
 import { NurseProfilePanel } from "@/components/nurse-profile-panel";
 import { modules, requestStatuses, reviewQuestions, reviewStatuses, type AccessGrant, type AccountRow, type AgencyRecord, type RequestRow, type ReviewRow } from "@/lib/agency";
 import { readAgency, saveAgency } from "@/lib/agency-client";
+import { portalWorkspaces, type PortalWorkspace } from "@/lib/portal";
 
 type Module = (typeof modules)[number];
-type Counts = { requests: number; reviews: number; accounts: number; records: { id: string; count: number }[] };
+type Counts = { requests: number; reviews: number; accounts: number; pendingApplications: number; pendingAttendance: number; records: { id: string; count: number }[] };
 type Shift = { id: string; name: string; date: string; start: string; end: string; area: string; status: string };
 type Row = RequestRow | ReviewRow | AgencyRecord | AccountRow | Shift;
 type Edit = { type: "record"; record?: AgencyRecord } | { type: "request"; record: RequestRow } | { type: "review"; record?: ReviewRow } | { type: "user"; record: AccountRow } | { type: "grant" } | { type: "setup" };
@@ -21,7 +22,7 @@ type Nav = { id: string; name: string; icon: string };
 const operational = [
   ...modules.slice(0, 3),
   { id: "nurse-applications", name: "Nurse applications", icon: "badge" },
-  ...modules.slice(3, 5),
+  ...modules.slice(3, 5).map(module => module.id === "assignments" ? { ...module,name:"Manual roster" } : module),
   { id: "care-attendance", name: "Care attendance", icon: "clock" },
   ...modules.slice(5, 8),
 ];
@@ -40,8 +41,11 @@ const clientMenu = [
   { id: "my-requests", name: "My requests", icon: "clipboard" }, { id: "my-invoices", name: "My invoices", icon: "receipt" },
   { id: "my-reviews", name: "My reviews", icon: "review" },
 ];
-const staffMenu = [{ id: "my-shifts", name: "My shifts", icon: "calendar" }];
-const nurseProfileNav = { id: "my-nurse-profile", name: "My nurse application", icon: "badge" };
+const staffMenu = [
+  { id: "my-shifts", name: "Assignments & hours", icon: "calendar" },
+  { id: "my-pay", name: "Earnings & invoices", icon: "receipt" },
+];
+const nurseProfileNav = { id: "my-nurse-profile", name: "My nursing profile", icon: "badge" };
 const descriptions: Record<string, string> = {
   overview: "Manage care, staffing and agency records.",
   users: "Add a person by email or change access for an existing account.",
@@ -52,8 +56,10 @@ const descriptions: Record<string, string> = {
   "service-fees": "Set optional public starting fees. Confirm each booking’s exact charges in its care quote.",
   "care-invoices": "View client invoices issued from accepted care quotes.",
   "my-invoices": "View issued invoices, payments and balances for your care.",
+  "my-shifts": "See which family you’re visiting, where to go and how much time you have worked.",
+  "my-pay": "Track your approved pay, recorded payments and visit statements.",
 };
-const dedicatedSections = new Set(["my-nurse-profile","nurse-applications","care-attendance","service-fees","care-invoices","my-invoices"]);
+const dedicatedSections = new Set(["my-nurse-profile","my-pay","nurse-applications","care-attendance","service-fees","care-invoices","my-invoices"]);
 
 const dates = new Intl.DateTimeFormat("en-PK", { dateStyle: "medium", timeZone: "Asia/Karachi" });
 function dateLabel(value: string) {
@@ -102,9 +108,9 @@ function CopyFormLink({ path, label }: { path: string; label: string }) {
 function Dashboard({ counts, choose }: { counts: Counts; choose: (section: string) => void }) {
   const cards = [
     { label: "New care requests", id: "requests", count: counts.requests, icon: "clipboard" },
-    { label: "Reviews to check", id: "reviews", count: counts.reviews, icon: "review" },
-    { label: "Assignments", id: "assignments", count: counts.records.find(item => item.id === "assignments")?.count ?? 0, icon: "calendar" },
-    { label: "Portal accounts", id: "users", count: counts.accounts, icon: "users" },
+    { label: "Applications to review", id: "nurse-applications", count: counts.pendingApplications, icon: "badge" },
+    { label: "Visit invoices to review", id: "care-attendance", count: counts.pendingAttendance, icon: "clock" },
+    { label: "Family reviews to check", id: "reviews", count: counts.reviews, icon: "review" },
   ];
   return <>
     <div className="metric-grid">{cards.map(card => <button className="metric-card" key={card.id} onClick={() => choose(card.id)}><span className="icon-tile"><AgencyIcon name={card.icon} size={20} /></span><span>{card.label}</span><strong>{card.count}</strong></button>)}</div>
@@ -224,36 +230,22 @@ function Editor({ edit, module, admin, close, saved }: { edit: Edit; module?: Mo
   </dialog>;
 }
 
-export function Portal({ signOut, localAccount, joinNursingTeam }: { signOut: string; localAccount?: "administrator" | "nurse" | "family"; joinNursingTeam: boolean }) {
-  const [account, setAccount] = useState<AccountRow>();
-  const [canSetUp, setCanSetUp] = useState(false);
-  const [section, setSection] = useState("");
+export function Portal({ signOut, workspace, account, canSetUp, initialSection }: {
+  signOut: string; workspace: PortalWorkspace; account: AccountRow; canSetUp: boolean; initialSection: string;
+}) {
+  const [section, setSection] = useState(initialSection);
   const [revision, setRevision] = useState(0);
   const [rows, setRows] = useState<Row[]>([]);
   const [grants, setGrants] = useState<AccessGrant[]>([]);
   const [grantBusy,setGrantBusy] = useState(false);
   const [counts, setCounts] = useState<Counts>();
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(Boolean(initialSection));
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
   const [edit, setEdit] = useState<Edit>();
   const [navigation, setNavigation] = useState(false);
   const [finance, setFinance] = useState(false);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    readAgency<{ account: AccountRow; canSetUp: boolean }>("self", controller.signal).then(data => {
-      setAccount(data.account);
-      setCanSetUp(data.canSetUp);
-      const role = data.account.role;
-      let firstSection = role === "staff" ? "my-shifts" : "my-requests";
-      if (role === "admin") firstSection = "overview";
-      else if (joinNursingTeam || (localAccount === "nurse" && role === "client")) firstSection = "my-nurse-profile";
-      setSection(current => current || firstSection);
-    }).catch(failure => { if (!controller.signal.aborted) { setError(failure.message); setLoading(false); } });
-    return () => controller.abort();
-  }, [joinNursingTeam, localAccount]);
 
   useEffect(() => {
     if (!section || dedicatedSections.has(section)) return;
@@ -281,14 +273,7 @@ export function Portal({ signOut, localAccount, joinNursingTeam }: { signOut: st
     setEdit(undefined);
     setNotice(message);
     setError("");
-    if (edit?.type === "setup") {
-      try {
-        const data = await readAgency<{ account: AccountRow }>("self");
-        setAccount(data.account);
-        setCanSetUp(false);
-        choose("overview");
-      } catch (failure) { setError(failure instanceof Error ? failure.message : "Reload the portal to see your updated access."); }
-    }
+    if (edit?.type === "setup") window.location.assign("/portal/admin");
     setRevision(value => value + 1);
   }
 
@@ -306,21 +291,21 @@ export function Portal({ signOut, localAccount, joinNursingTeam }: { signOut: st
     }
   }
 
-  const admin = account?.role === "admin";
+  const admin = account.role === "admin" && workspace === "admin";
   const module = modules.find(item => item.id === section);
-  const title = [...adminStart, ...operational, ...financial, ...adminEnd, ...clientMenu, ...staffMenu, nurseProfileNav].find(item => item.id === section)?.name ?? "Care portal";
+  const title = [...adminStart, ...operational, ...financial, ...adminEnd, ...clientMenu, ...staffMenu, nurseProfileNav].find(item => item.id === section)?.name ?? "Administrator setup";
   const filtered = rows.filter(row => JSON.stringify(row).toLowerCase().includes(search.toLowerCase().trim()));
-  const roleLabel = admin ? "Owner administration" : account?.role === "staff" ? "Nurse portal" : "Family portal";
+  const roleLabel = portalWorkspaces[workspace].title;
 
   function table() {
     const open = (label: string, value: Edit) => <button className="text-link inline-button" onClick={() => setEdit(value)}>{label}</button>;
     if (section === "requests" || section === "my-requests") {
       const requestRows = (filtered as RequestRow[]).map(row => [
-        <strong key="service">{row.service}</strong>, row.name, row.area, dateLabel(row.created_at), badge(row.status),
-        <div className="care-row-actions" key="actions"><a className="text-link" href={`/portal/care/${row.id}`}>View care plan<span className="sr-only"> for {row.name}</span></a>
+        <strong key="service">{row.service}</strong>, row.patient_name || row.name, [row.area,row.city].filter(Boolean).join(", "), dateLabel(row.created_at), badge(row.status),
+        <div className="care-row-actions" key="actions"><a className="text-link" href={`/portal/care/${row.id}`}>{!admin && row.quote_status === "Shared" && row.status !== "Closed" ? "Review quote" : "View care plan"}<span className="sr-only"> for {row.patient_name || row.name}</span></a>
           {admin && open("Update status",{ type:"request",record:row })}</div>,
       ]);
-      return <PageTable columns={["Service", "Requested by", "Area", "Received", "Status", "Details"]} rows={requestRows} message={search ? "No requests match your search." : "There are no care requests yet."} />;
+      return <PageTable columns={["Service", "Person receiving care", "Location", "Received", "Status", "Details"]} rows={requestRows} message={search ? "No requests match your search." : "There are no care requests yet."} />;
     }
     if (section === "reviews" || section === "my-reviews") {
       return <PageTable columns={["Staff member", "Reviewer", "Date", "Status", "Details"]} rows={(filtered as ReviewRow[]).map(row => [row.staff, row.reviewer, dateLabel(row.review_date), badge(row.status), open("View review", { type: "review", record: row })])} message={search ? "No reviews match your search." : "There are no reviews yet."} />;
@@ -347,7 +332,8 @@ export function Portal({ signOut, localAccount, joinNursingTeam }: { signOut: st
 
   return <div className="portal-shell">
     <header className="portal-header"><Brand /><div>
-      {account && <span className="portal-name">{account.name}</span>}
+      <span className="portal-name">{account.name}</span>
+      <a className="text-link portal-index-link" href="/portal">All portals</a>
       <a className="button button-light" href={signOut} target="_top"><LogOut size={16} aria-hidden /> Sign out</a>
       <button className="button button-light icon-button portal-menu-toggle" aria-expanded={navigation} aria-controls="portal-nav" onClick={() => setNavigation(!navigation)} aria-label="Toggle portal navigation">{navigation ? <X size={20} /> : <Menu size={20} />}</button>
     </div></header>
@@ -359,37 +345,36 @@ export function Portal({ signOut, localAccount, joinNursingTeam }: { signOut: st
           <button className="finance-toggle" onClick={() => setFinance(!finance)} aria-expanded={finance}><AgencyIcon name="wallet" size={18} /> Finance<ChevronDown size={15} aria-hidden /></button>
           {finance && <NavGroup title="Finance records" items={financial} section={section} choose={choose} />}
           <NavGroup title="Administration" items={adminEnd} section={section} choose={choose} />
-        </> : account && <>
-          <NavGroup title={roleLabel} items={account.role === "staff" ? staffMenu : clientMenu} section={section} choose={choose} />
-          <NavGroup title="Nursing team" items={[nurseProfileNav]} section={section} choose={choose} />
-        </>}
-        {canSetUp && !localAccount && <button className="button button-light setup-button" onClick={() => setEdit({ type: "setup" })}>Administrator setup</button>}
+        </> : workspace === "nurse" ? <NavGroup title={roleLabel} items={account.role === "staff" ? [...staffMenu,nurseProfileNav] : [nurseProfileNav]} section={section} choose={choose} />
+          : workspace === "family" ? <NavGroup title={roleLabel} items={clientMenu} section={section} choose={choose} />
+          : <a className="text-link" href="/portal">All care portals</a>}
       </aside>
       <main className="portal-main" id="portal-content">
-        <div className="portal-heading"><div><p className="eyebrow">{account ? roleLabel.toUpperCase() : "HEALTH CARE STATION"}</p><h1>{title}</h1>
-          <p>{module?.description ?? descriptions[section]}</p>
+        <div className="portal-heading"><div><p className="eyebrow">{roleLabel.toUpperCase()}</p><h1>{title}</h1>
+          <p>{section === "assignments" ? "View previous roster entries. Open a care request to assign a nurse with a family, address and payable visit." : module?.description ?? descriptions[section]}</p>
         </div><div className="portal-actions">
-          {module && <><a className="button button-light" href={`/api/agency/export?module=${module.id}`}>Export CSV</a><button className="button button-primary" onClick={() => setEdit({ type: "record" })}><Plus size={17} aria-hidden /> Add {module.item}</button></>}
-          {section === "assignments" && <button className="button button-light" onClick={() => choose("requests")}>Open client care requests</button>}
+          {module && <><a className="button button-light" href={`/api/agency/export?module=${module.id}`}>Export CSV</a>{module.id !== "assignments" && <button className="button button-primary" onClick={() => setEdit({ type: "record" })}><Plus size={17} aria-hidden /> Add {module.item}</button>}</>}
+          {section === "assignments" && <button className="button button-primary" onClick={() => choose("requests")}>Assign from a care request</button>}
           {section === "attendance" && <button className="button button-light" onClick={() => choose("care-attendance")}>Open care attendance</button>}
-          {section === "nurse-applications" && admin && <CopyFormLink key={section} path="/portal?join=nurse" label="Copy nurse application link" />}
+          {section === "nurse-applications" && admin && <CopyFormLink key={section} path="/portal/nurse?view=profile" label="Copy nurse application link" />}
           {section === "requests" && admin && <CopyFormLink key={section} path="/request-care" label="Copy family intake link" />}
           {section === "users" && admin && <><CopyFormLink key={section} path="/portal" label="Copy portal link" /><button className="button button-primary" onClick={() => setEdit({ type:"grant" })}><Plus size={17} aria-hidden /> Add portal access</button></>}
           {section === "my-requests" && <a className="button button-primary" href="/request-care"><Plus size={17} aria-hidden /> Request care</a>}
           {section === "my-reviews" && <button className="button button-primary" onClick={() => setEdit({ type: "review" })}><Plus size={17} aria-hidden /> Write a review</button>}
         </div></div>
-        {canSetUp && localAccount === "administrator" && <div className="portal-card setup-panel">
-          <div><h2>Activate the test administrator</h2><p>Enter the one-time code from your local .dev.vars file.</p></div>
-          <button className="button button-primary" onClick={() => setEdit({ type: "setup" })}>Administrator setup</button>
+        {canSetUp && <div className="portal-card setup-panel">
+          <div><h2>Activate the owner account</h2><p>Enter the agency’s one-time setup code to activate administrator access.</p></div>
+          <button className="button button-primary" onClick={() => setEdit({ type: "setup" })}>Enter setup code</button>
         </div>}
         {notice && <p className="portal-notice" role="status"><CheckCircle2 size={17} aria-hidden />{notice}</p>}
         {error && <p className="form-error" role="alert"><CircleAlert size={16} aria-hidden /> {error}</p>}
-        {section === "my-nurse-profile" && account && !admin ? <NurseProfilePanel email={account.email} name={account.name} />
+        {section === "my-nurse-profile" && workspace === "nurse" ? <NurseProfilePanel email={account.email} name={account.name} staff={account.role === "staff"} />
         : section === "nurse-applications" && admin ? <NurseApplicationsPanel />
         : section === "care-attendance" && admin ? <AttendanceBoard />
         : section === "service-fees" && admin ? <ServiceFeesBoard />
         : (section === "care-invoices" && admin) || (section === "my-invoices" && account?.role === "client") ? <CareInvoicesBoard key={section} />
-        : section === "my-shifts" && account?.role === "staff" ? <div className="care-stack"><StaffCareShifts />
+        : section === "my-pay" && account.role === "staff" ? <StaffCareShifts key={section} earnings />
+        : section === "my-shifts" && account.role === "staff" ? <div className="care-stack"><StaffCareShifts key={section} />
           {!loading && rows.length > 0 && <section className="portal-card care-section"><h2>Other assigned shifts</h2>{table()}</section>}
         </div>
         : loading ? <p className="loading" role="status">Loading care portal…</p> : !error && (section === "overview" && counts ? <Dashboard counts={counts} choose={choose} /> : section && <div className="portal-card">

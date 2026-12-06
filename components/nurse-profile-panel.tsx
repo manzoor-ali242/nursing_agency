@@ -1,12 +1,13 @@
 "use client";
 
 import { Check, FileText, IdCard, ImagePlus, ShieldCheck, Upload } from "lucide-react";
-import { useEffect,useRef,useState,type FormEvent } from "react";
+import { useEffect,useRef,useState,type FormEvent,type ReactNode } from "react";
+import { careDate, careLocation } from "@/lib/care";
 import { nurseAvailability,nurseDocumentLimit,nurseDocumentSlots,nurseDocumentUrl,
   type NurseApplication,type NurseDocument,type NurseDocumentKind } from "@/lib/nurse-applications";
 
 type ApplicationData = { profile:NurseApplication|null; documents:NurseDocument[] };
-type Draft = Record<"name"|"phone"|"area"|"qualification"|"experience"|"specialties"|"registration"|"availability"|"remarks",string>;
+type Draft = Record<"name"|"phone"|"area"|"city"|"homeAddress"|"languages"|"qualification"|"experience"|"specialties"|"registration"|"availability"|"remarks",string>;
 type DraftDocuments = Partial<Record<NurseDocumentKind,File|"remove">>;
 
 const steps = [
@@ -19,10 +20,35 @@ const steps = [
 function makeDraft(profile:NurseApplication|null,name:string):Draft {
   return {
     name:profile?.name ?? name,phone:profile?.phone ?? "",area:profile?.area ?? "",
+    city:profile ? profile.city : "Karachi",homeAddress:profile?.home_address ?? "",languages:profile?.languages ?? "",
     qualification:profile?.qualification ?? "",experience:profile ? String(profile.experience) : "",
     specialties:profile?.specialties ?? "",registration:profile?.registration ?? "",
     availability:profile?.availability ?? "",remarks:profile?.remarks ?? "",
   };
+}
+
+function ApplicationDetails({ fields,email,contactAction,experienceAction }:{
+  fields:Draft; email:string; contactAction?:ReactNode; experienceAction?:ReactNode;
+}) {
+  return <>
+    <section><header><h3>Contact and location</h3>{contactAction}</header>
+      <dl className="record-details">
+        <div><dt>Full name</dt><dd>{fields.name}</dd></div><div><dt>Sign-in email</dt><dd>{email}</dd></div>
+        <div><dt>Phone</dt><dd>{fields.phone}</dd></div>
+        <div><dt>Home location</dt><dd>{careLocation(fields.homeAddress,fields.area,fields.city)}</dd></div>
+        {fields.languages && <div><dt>Languages</dt><dd>{fields.languages}</dd></div>}
+      </dl>
+    </section>
+    <section><header><h3>Qualifications and availability</h3>{experienceAction}</header>
+      <dl className="record-details">
+        <div><dt>Qualification</dt><dd>{fields.qualification}</dd></div><div><dt>Years of experience</dt><dd>{fields.experience}</dd></div>
+        <div><dt>Availability</dt><dd>{fields.availability}</dd></div>
+        {fields.registration && <div><dt>PNMC registration</dt><dd>{fields.registration}</dd></div>}
+        {fields.specialties && <div><dt>Specialties</dt><dd>{fields.specialties}</dd></div>}
+        {fields.remarks && <div><dt>Notes you submitted</dt><dd>{fields.remarks}</dd></div>}
+      </dl>
+    </section>
+  </>;
 }
 
 function fileSize(bytes:number) {
@@ -83,13 +109,13 @@ function DocumentSlot({ slot,stored,change,onChange,disabled }:{
   </div>;
 }
 
-function ApplicationWizard({ email,name,data,saved,notice,reload }:{
-  email:string; name:string; data:ApplicationData; saved:(result:ApplicationData,message:string)=>void; notice:string; reload:()=>void;
+function ApplicationWizard({ email,name,data,saved,reload }:{
+  email:string; name:string; data:ApplicationData; saved:(result:ApplicationData,message:string)=>void; reload:()=>void;
 }) {
   const approved = data.profile?.status === "Approved";
   const [draft,setDraft] = useState(() => makeDraft(data.profile,name));
   const [changes,setChanges] = useState<DraftDocuments>({});
-  const [step,setStep] = useState(notice ? 3 : 0);
+  const [step,setStep] = useState(approved ? 2 : 0);
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
   const [stale,setStale] = useState(false);
@@ -145,7 +171,6 @@ function ApplicationWizard({ email,name,data,saved,notice,reload }:{
     data.profile ? "Save and send for review" : "Submit application";
 
   return <div className="nurse-wizard-layout">
-    {notice && <p className="portal-notice" role="status"><Check size={18} aria-hidden />{notice}</p>}
     {data.profile && <div className="portal-card application-status">
       <span className={`status status-${approved ? "green" : data.profile.status === "Declined" ? "red" : "amber"}`}>{data.profile.status}</span>
       <p>{approved ? "Your application was approved. You can update your documents here." : data.profile.status === "Declined" ? "You can update your details and apply again." : "The agency is reviewing your application."}</p>
@@ -166,7 +191,10 @@ function ApplicationWizard({ email,name,data,saved,notice,reload }:{
           <label>Full name<input name="name" autoComplete="name" value={draft.name} onChange={event => update("name",event.target.value)} readOnly={approved} required maxLength={100} /></label>
           <label>Sign-in email<input name="email" type="email" value={email} readOnly /></label>
           <label>Phone number<input name="phone" type="tel" autoComplete="tel" placeholder="03XX XXXXXXX" value={draft.phone} onChange={event => update("phone",event.target.value)} readOnly={approved} required maxLength={22} /></label>
-          <label>Karachi area<input name="area" autoComplete="address-level3" placeholder="e.g. Korangi" value={draft.area} onChange={event => update("area",event.target.value)} readOnly={approved} required maxLength={100} /></label>
+          <label>Area or neighbourhood<input name="area" autoComplete="address-level3" placeholder="e.g. Korangi" value={draft.area} onChange={event => update("area",event.target.value)} readOnly={approved} required maxLength={100} /></label>
+          <label>City or district<input name="city" autoComplete="address-level2" required={!approved} maxLength={100} value={draft.city} onChange={event => update("city",event.target.value)} readOnly={approved} /></label>
+          <label>Home address (optional)<input name="homeAddress" autoComplete="street-address" maxLength={320} value={draft.homeAddress} onChange={event => update("homeAddress",event.target.value)} readOnly={approved} /></label>
+          <label>Languages spoken (optional)<input name="languages" maxLength={180} placeholder="e.g. Urdu, Sindhi, English" value={draft.languages} onChange={event => update("languages",event.target.value)} readOnly={approved} /></label>
         </div>}
         {step === 1 && <fieldset className="nurse-profile-fields" disabled={approved}>
           <legend className="sr-only">Professional details</legend>
@@ -189,12 +217,9 @@ function ApplicationWizard({ email,name,data,saved,notice,reload }:{
           )}</section>
         </>}
         {step === 3 && <div className="nurse-review-summary">
-          <section><header><h3>Contact</h3><button type="button" className="text-link inline-button" disabled={busy} onClick={() => setStep(0)}>{approved ? "View" : "Edit"} contact</button></header>
-            <dl className="record-details"><div><dt>Name</dt><dd>{draft.name}</dd></div><div><dt>Sign-in email</dt><dd>{email}</dd></div><div><dt>Phone</dt><dd>{draft.phone}</dd></div><div><dt>Karachi area</dt><dd>{draft.area}</dd></div></dl>
-          </section>
-          <section><header><h3>Nursing experience</h3><button type="button" className="text-link inline-button" disabled={busy} onClick={() => setStep(1)}>{approved ? "View" : "Edit"} experience</button></header>
-            <dl className="record-details"><div><dt>Qualification</dt><dd>{draft.qualification}</dd></div><div><dt>Years of experience</dt><dd>{draft.experience}</dd></div><div><dt>Availability</dt><dd>{draft.availability}</dd></div><div><dt>PNMC registration</dt><dd>{draft.registration || "—"}</dd></div>{draft.specialties && <div><dt>Specialties</dt><dd>{draft.specialties}</dd></div>}{draft.remarks && <div><dt>Notes</dt><dd>{draft.remarks}</dd></div>}</dl>
-          </section>
+          <ApplicationDetails fields={draft} email={email}
+            contactAction={<button type="button" className="text-link inline-button" disabled={busy} onClick={() => setStep(0)}>{approved ? "View" : "Edit"} contact</button>}
+            experienceAction={<button type="button" className="text-link inline-button" disabled={busy} onClick={() => setStep(1)}>{approved ? "View" : "Edit"} experience</button>} />
           <section><header><h3>Documents</h3><button type="button" className="text-link inline-button" disabled={busy} onClick={() => setStep(2)}>Edit documents</button></header>
             <ul>{nurseDocumentSlots.map(entry => { const change = changes[entry.kind]; const stored = slot(entry.kind); return <li key={entry.kind}><span>{entry.label}</span>
               <span>{change instanceof File ? "Ready to upload" : change === "remove" ? "Will be removed" : stored ? <DocumentStatus status={stored.status} /> : "No file added"}</span></li>; })}</ul>
@@ -210,11 +235,12 @@ function ApplicationWizard({ email,name,data,saved,notice,reload }:{
   </div>;
 }
 
-export function NurseProfilePanel({ email,name }:{ email:string; name:string }) {
+export function NurseProfilePanel({ email,name,staff }:{ email:string; name:string; staff:boolean }) {
   const [data,setData] = useState<ApplicationData>();
   const [error,setError] = useState("");
   const [notice,setNotice] = useState("");
   const [refresh,setRefresh] = useState(0);
+  const [editing,setEditing] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
     fetch("/api/nurse-documents",{ cache:"no-store",signal:controller.signal }).then(async response => {
@@ -234,6 +260,39 @@ export function NurseProfilePanel({ email,name }:{ email:string; name:string }) 
 
   if (error) return <div className="panel-error"><p className="form-error" role="alert">{error}</p><button className="button button-light" onClick={reload}>Load application again</button></div>;
   if (!data) return <p className="loading" role="status">Loading your nursing application…</p>;
-  return <ApplicationWizard key={data.profile?.revision ?? 0} email={email} name={name} data={data} notice={notice} reload={reload}
-    saved={(result,message) => { setData(result); setNotice(message); }} />;
+  const profile = data.profile;
+  if (!profile || editing) return <div className="care-stack">
+    {profile && <button type="button" className="button button-light profile-back" onClick={() => setEditing(false)}>Back to saved profile</button>}
+    <ApplicationWizard key={profile?.revision ?? 0} email={email} name={name} data={data} reload={reload}
+      saved={(result,message) => { setData(result); setNotice(message); setEditing(false); }} />
+  </div>;
+  const approved = profile.status === "Approved";
+  const photo = data.documents.find(document => document.kind === "photo");
+  return <div className="care-stack">
+    {notice && <p className="portal-notice" role="status"><Check size={18} aria-hidden />{notice}</p>}
+    <section className="portal-card care-section saved-nurse-profile">
+      <div className="saved-profile-header">
+        {photo && <img src={nurseDocumentUrl(photo.id)} alt="Your uploaded profile photo" width={64} height={64} />}
+        <div><h2>{profile.name}</h2>
+          <div className="application-meta"><span className={`status status-${approved ? "green" : profile.status === "Declined" ? "red" : "amber"}`}>{profile.status}</span>
+            <span>Submitted {careDate(profile.submitted_at)}</span></div>
+        </div>
+      </div>
+      <div className="nurse-review-summary">
+        <ApplicationDetails fields={makeDraft(profile,name)} email={email} />
+        <section><header><h3>Documents you submitted</h3></header><ul>
+          {nurseDocumentSlots.map(entry => {
+            const document = data.documents.find(item => item.kind === entry.kind);
+            return <li key={entry.kind}><span>{entry.label}</span>
+              {document ? <span className="care-actions"><DocumentStatus status={document.status} /><a className="text-link" href={nurseDocumentUrl(document.id)} target="_blank" rel="noreferrer">Open file<span className="sr-only"> for {entry.label}</span></a></span> : <span>No file added</span>}
+            </li>;
+          })}
+        </ul></section>
+      </div>
+      <div className="care-actions">
+        <button type="button" className="button button-light" onClick={() => setEditing(true)}>{approved ? "Manage documents" : profile.status === "Declined" ? "Edit and resubmit" : "Edit application"}</button>
+        {approved && !staff && <a className="button button-primary" href="/portal/nurse">Open assignments</a>}
+      </div>
+    </section>
+  </div>;
 }

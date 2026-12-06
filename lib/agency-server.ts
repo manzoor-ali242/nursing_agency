@@ -69,7 +69,7 @@ export async function reviewsFor(accountId?: string) {
 export async function nurseApplicationFor(accountId: string) {
   return db.prepare(`
     SELECT name,phone,area,qualification,experience,specialties,registration,availability,
-      remarks,status,revision,submitted_at,updated_at
+      remarks,city,home_address,languages,status,revision,submitted_at,updated_at
     FROM nurse_applications WHERE account_id=?
   `).bind(accountId).first<NurseApplication>();
 }
@@ -85,7 +85,8 @@ export async function nurseApplicationList(params: URLSearchParams): Promise<Nur
     LEFT JOIN owner_access AS o ON o.account_id=a.id
     WHERE (?1='' OR n.status=?1) AND (
       ?2='' OR instr(lower(n.name),?2)>0 OR instr(lower(n.area),?2)>0 OR
-      instr(lower(n.qualification),?2)>0 OR instr(lower(n.specialties),?2)>0 OR instr(a.email,?2)>0
+      instr(lower(n.qualification),?2)>0 OR instr(lower(n.specialties),?2)>0 OR instr(lower(n.city),?2)>0
+      OR instr(lower(n.languages),?2)>0 OR instr(a.email,?2)>0
     )
   `;
   const count = await db.prepare(`SELECT COUNT(*) AS total ${criteria}`).bind(status, search).first<number>("total") ?? 0;
@@ -93,7 +94,7 @@ export async function nurseApplicationList(params: URLSearchParams): Promise<Nur
   const page = Number.isSafeInteger(requestedPage) ? Math.min(Math.max(1, requestedPage), pages) : 1;
   const rows = await all<AdminNurseApplication>(`
     SELECT n.account_id,n.name,n.phone,n.area,n.qualification,n.experience,n.specialties,n.registration,
-      n.availability,n.remarks,n.status,n.internal_note,n.revision,n.submitted_at,n.updated_at,
+      n.availability,n.remarks,n.city,n.home_address,n.languages,n.status,n.internal_note,n.revision,n.submitted_at,n.updated_at,
       a.email,CASE WHEN o.account_id IS NOT NULL THEN 'admin' ELSE a.role END AS role,
       (SELECT COUNT(*) FROM nurse_documents d WHERE d.account_id=n.account_id) AS document_count,
       (SELECT d.id FROM nurse_documents d WHERE d.account_id=n.account_id AND d.kind='photo') AS photo_id
@@ -106,11 +107,15 @@ export async function nurseApplicationList(params: URLSearchParams): Promise<Nur
 }
 
 export async function agencyCounts() {
-  const [records, requests, reviews, accounts] = await Promise.all([
+  const [records, requests, reviews, accounts, pendingApplications, pendingAttendance] = await Promise.all([
     all<{ module: string; count: number }>("SELECT module,COUNT(*) AS count FROM agency_records GROUP BY module"),
     db.prepare("SELECT COUNT(*) FROM care_requests WHERE status='New'").first<number>("COUNT(*)"),
     db.prepare("SELECT COUNT(*) FROM client_reviews WHERE status IN ('New','Follow-up')").first<number>("COUNT(*)"),
     db.prepare("SELECT COUNT(*) FROM accounts").first<number>("COUNT(*)"),
+    db.prepare("SELECT COUNT(*) FROM nurse_applications WHERE status='Pending'").first<number>("COUNT(*)"),
+    db.prepare("SELECT COUNT(*) FROM care_shifts WHERE attendance_status='Submitted'").first<number>("COUNT(*)"),
   ]);
-  return { records: modules.map(module => ({ id: module.id, count: records.find(row => row.module === module.id)?.count ?? 0 })), requests: requests ?? 0, reviews: reviews ?? 0, accounts: accounts ?? 0 };
+  return { records: modules.map(module => ({ id: module.id, count: records.find(row => row.module === module.id)?.count ?? 0 })),
+    requests: requests ?? 0, reviews: reviews ?? 0, accounts: accounts ?? 0,
+    pendingApplications: pendingApplications ?? 0, pendingAttendance: pendingAttendance ?? 0 };
 }

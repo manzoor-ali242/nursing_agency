@@ -1,8 +1,9 @@
 "use client";
 
+import { MapPin, Phone } from "lucide-react";
 import { useEffect, useState } from "react";
 import { readAgency } from "@/lib/agency-client";
-import { careDate, careTime, karachiInput, pkr, visitAmount, visitLength, workedMinutes, type AttendanceRow, type NurseShift, type PrivateShift } from "@/lib/care";
+import { careDate, careLocation, careTime, karachiInput, pkr, visitAmount, visitLength, workedMinutes, type AttendanceRow, type NurseShift, type PrivateShift } from "@/lib/care";
 import { CareSection, Feedback, formValues, StatusBadge, useCareAction, useCareResource, type CareActions } from "@/components/care-ui";
 
 export function ShiftTimes({ start, end }: { start: string; end: string }) {
@@ -117,32 +118,84 @@ function NurseShiftActions({ shift, actions }: { shift: NurseShift; actions: Car
   </>;
 }
 
-export function StaffCareShifts() {
+function NurseVisitCard({ shift, actions }: { shift:NurseShift; actions:CareActions }) {
+  const visit = careLocation(shift.visit_address,shift.area,shift.city);
+  const title = shift.patient_name || shift.family_name || shift.service;
+  const status = shift.status === "Scheduled" ? shift.attendance_status : shift.status;
+  const showAddress = shift.status === "Scheduled" || shift.visit_address;
+  return <article className="care-shift nurse-visit-card">
+    <div className="care-card-head"><div><h3>{title}</h3><p>{title !== shift.service && `${shift.service} · `}<ShiftTimes start={shift.starts_at} end={shift.ends_at} /></p></div>
+      <StatusBadge value={status === "Not sent" ? "Scheduled" : status} />
+    </div>
+    {shift.status !== "Cancelled" && <div className="nurse-visit-details">
+      <dl className="record-details">
+        {shift.family_name && <div><dt>Family contact</dt><dd>{shift.family_name}{shift.contact_phone && <> · <a className="text-link" href={`tel:${shift.contact_phone}`}>{shift.contact_phone}</a></>}</dd></div>}
+        {showAddress && <div><dt>Visit address</dt><dd>{shift.visit_address ? visit : "Ask the care coordinator for the full address."}</dd></div>}
+        {shift.landmark && <div><dt>Landmark or directions</dt><dd>{shift.landmark}</dd></div>}
+      </dl>
+      {shift.status === "Scheduled" && (shift.visit_address || shift.contact_phone) && <div className="care-actions">
+        {shift.visit_address && <a className="button button-light" rel="noreferrer" target="_blank" href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(visit)}`}><MapPin size={16} aria-hidden /> Open in Maps</a>}
+        {shift.contact_phone && <a className="button button-light" href={`tel:${shift.contact_phone}`}><Phone size={16} aria-hidden /> Call family</a>}
+      </div>}
+      {shift.care_needs && <p className="care-note"><strong>Support requested</strong><br />{shift.care_needs}</p>}
+      {shift.instructions && <p className="care-note"><strong>Coordinator instructions</strong><br />{shift.instructions}</p>}
+    </div>}
+    <TimeRecord shift={shift} />
+    <PaySummary shift={shift} />
+    <NurseShiftActions shift={shift} actions={actions} />
+    {shift.attendance_status === "Approved" && <a className="text-link" href={`/portal/nurse-pay/${shift.id}`}>View my pay statement</a>}
+  </article>;
+}
+
+export function StaffCareShifts({ earnings = false }: { earnings?:boolean }) {
   const { data,error,reload } = useCareResource<{ rows:NurseShift[]; employmentStart:string | null }>("my-shifts");
   const actions = useCareAction(reload);
   const due = data?.rows.reduce((sum,shift) => sum + (shift.attendance_status === "Approved" && !shift.paid_at ? shift.pay_minor : 0), 0);
   const paid = data?.rows.reduce((sum,shift) => sum + (shift.paid_at ? shift.pay_minor : 0), 0);
-  return <CareSection title="Care shifts and earnings">
+  const recordedMinutes = data?.rows.reduce((total,shift) => total + (workedMinutes(shift.check_in_at,shift.check_out_at) ?? 0),0) ?? 0;
+  const approvedMinutes = data?.rows.reduce((total,shift) => total + (workedMinutes(shift.verified_in,shift.verified_out) ?? 0),0) ?? 0;
+  const firstShift = data?.rows.reduce<string | null>((earliest,shift) =>
+    shift.check_in_at && (!earliest || shift.check_in_at < earliest) ? shift.check_in_at : earliest,null);
+  const active = data?.rows.filter(shift => shift.status === "Scheduled" && (shift.attendance_status === "Not sent" || shift.attendance_status === "Sent" || shift.attendance_status === "Checked in")) ?? [];
+  const history = data?.rows.filter(shift => !active.includes(shift)).sort((first,last) => last.starts_at.localeCompare(first.starts_at)) ?? [];
+  const invoiced = history.filter(shift => shift.nurse_invoice_at || shift.attendance_status === "Approved" || shift.attendance_status === "Submitted" || shift.attendance_status === "Returned");
+  return <div className="care-stack">
     <Feedback error={error || actions.error} message={actions.message} />
     {!data && !error && <p className="loading" role="status">Loading assigned shifts…</p>}
     {data && <>
-      <dl className="record-details care-income">
-        {data.employmentStart && <div><dt>Agency start date</dt><dd>{careDate(data.employmentStart)}</dd></div>}
-        <div><dt>Approved pay due</dt><dd>{pkr(due ?? 0)}</dd></div><div><dt>Recorded payments</dt><dd>{pkr(paid ?? 0)}</dd></div>
+      <dl className="portal-stat-strip">
+        {earnings ? <>
+          <div><dt>Approved pay due</dt><dd>{pkr(due ?? 0)}</dd></div>
+          <div><dt>Recorded payments</dt><dd>{pkr(paid ?? 0)}</dd></div>
+          <div><dt>Approved time</dt><dd>{visitLength(approvedMinutes)}</dd></div>
+        </> : <>
+          <div><dt>Scheduled visits</dt><dd>{active.length}</dd></div>
+          <div><dt>Total time worked</dt><dd>{visitLength(recordedMinutes)}</dd></div>
+          <div><dt>Approved time</dt><dd>{visitLength(approvedMinutes)}</dd></div>
+          {(data.employmentStart || firstShift) && <div><dt>{data.employmentStart ? "Agency start date" : "First visit check-in"}</dt>
+            <dd>{data.employmentStart ? careDate(data.employmentStart) : firstShift && careDate(firstShift,true)}</dd></div>}
+        </>}
       </dl>
-      {data.rows.length ? <>
-      <div className="care-list">{data.rows.map(shift => <article className="care-shift" key={shift.id}>
-        <div className="care-card-head"><div><h3>{shift.service}</h3><p>{shift.area} · <ShiftTimes start={shift.starts_at} end={shift.ends_at} />{shift.visit_minutes && ` · ${visitLength(shift.visit_minutes)}`}</p></div><StatusBadge value={shift.status === "Scheduled" ? shift.attendance_status : shift.status} /></div>
-        <PaySummary shift={shift} />
-        {shift.visit_address && <p><strong>Visit address</strong> {shift.visit_address}</p>}
-        {shift.instructions && <p>{shift.instructions}</p>}
-        <TimeRecord shift={shift} />
-        <NurseShiftActions shift={shift} actions={actions} />
-        {shift.attendance_status === "Approved" && <a className="text-link" href={`/portal/nurse-pay/${shift.id}`}>View my pay statement</a>}
-      </article>)}</div>
-      </> : <p className="muted">New care assignments will appear here.</p>}
+      {earnings ? <CareSection title="Visit invoices and pay statements">
+        {invoiced.length ? <div className="care-list">{invoiced.map(shift => <article className="care-shift" key={shift.id}>
+          <div className="care-card-head"><div><h3>{shift.patient_name || shift.family_name || shift.service}</h3>
+            <p>{shift.service} · {careDate(shift.starts_at,true)}</p></div><StatusBadge value={shift.paid_at ? "Paid" : shift.attendance_status} /></div>
+          <PaySummary shift={shift} /><TimeRecord shift={shift} />
+          {shift.attendance_status === "Approved" && <a className="text-link" href={`/portal/nurse-pay/${shift.id}`}>View my pay statement</a>}
+          {shift.attendance_status === "Returned" && <a className="text-link" href="/portal/nurse">Open assignments to correct invoice</a>}
+        </article>)}</div> : <p className="muted">Your visit invoices will appear after you submit them.</p>}
+      </CareSection> : <>
+        <CareSection title="Scheduled visits">
+          {active.length ? <div className="care-list">{active.map(shift => <NurseVisitCard shift={shift} actions={actions} key={shift.id} />)}</div>
+            : <p className="muted">New assignments from the agency will appear here.</p>}
+        </CareSection>
+        <CareSection title="Visit history">
+          {history.length ? <div className="care-list">{history.map(shift => <NurseVisitCard shift={shift} actions={actions} key={shift.id} />)}</div>
+            : <p className="muted">Your submitted and completed visits will appear here.</p>}
+        </CareSection>
+      </>}
     </>}
-  </CareSection>;
+  </div>;
 }
 
 export function StaffWorkHistory({ recordId }: { recordId: string }) {

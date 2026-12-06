@@ -21,9 +21,12 @@ export type PrivateShift = PublicShift & {
   booking_phase: "Awaiting quote" | "Confirmed" | "Cancelled" | null; nurse_rate_minor: number | null; visit_address: string | null;
   nurse_invoice_at: string | null; nurse_invoice_reference: string; visit_summary: string;
 };
-export type NurseShift = PrivateShift & { service: string; area: string };
+export type NurseShift = PrivateShift & {
+  service: string; area: string; city: string; family_name: string | null; patient_name: string | null;
+  contact_phone: string | null; landmark: string | null; care_needs: string | null;
+};
 export type AdminCareShift = PrivateShift & { staff_name: string };
-export type AttendanceRow = NurseShift & { client_name: string; staff_name: string };
+export type AttendanceRow = PrivateShift & { service: string; area: string; client_name: string; staff_name: string };
 export type Payment = { id: string; amount_minor: number; paid_date: string; method: string; reference: string; reversed_at: string | null };
 export type InvoiceSummary = {
   number: number; request_id: string; billed_to: string; service: string; total_minor: number;
@@ -33,7 +36,7 @@ export type Invoice = InvoiceSummary & { billing_area: string; items: LineItem[]
 export type NursePayStatement = Pick<NurseShift,"id"|"service"|"area"|"starts_at"|"ends_at"|"verified_in"|"verified_out"|"visit_minutes"|"nurse_rate_minor"|"pay_minor"|"paid_at"|"pay_reference"|"nurse_invoice_at"|"nurse_invoice_reference"|"visit_summary"> & { staff_name:string; approved_at:string };
 export type CareRequestDetails = {
   id: string; service: string; timing: string; area: string; status: string; name: string;
-  city: string; patient_name: string; relationship: string; care_address: string; care_needs: string;
+  city: string; patient_name: string; relationship: string; care_address: string; care_needs: string; care_landmark: string;
 };
 export type CarePlan = {
   role: "client"; request: CareRequestDetails; quote: Quote | null;
@@ -66,8 +69,16 @@ export function visitAmount(hourlyMinor:number,minutes:number) {
 }
 
 export function visitLength(minutes:number) {
-  if (minutes % 60) return `${minutes} minutes`;
-  return `${minutes / 60} ${minutes === 60 ? "hour" : "hours"}`;
+  const hours = Math.floor(minutes / 60);
+  const remainder = minutes % 60;
+  if (!hours) return `${remainder} ${remainder === 1 ? "minute" : "minutes"}`;
+  const whole = `${hours} ${hours === 1 ? "hour" : "hours"}`;
+  return remainder ? `${whole} ${remainder} min` : whole;
+}
+
+export function careLocation(address: string | null, area: string, city: string) {
+  const location = [address,area,city].filter((part): part is string => Boolean(part));
+  return [...new Set(location)].join(", ");
 }
 
 export function workedMinutes(start: string | null, end: string | null) {

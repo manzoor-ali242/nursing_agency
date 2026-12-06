@@ -34,7 +34,7 @@ export default async function Home() {
     <div className="utility"><div className="wrap utility-inner"><span><MapPin size={15} aria-hidden /> Serving families across Karachi</span><a href={phoneLink}><Phone size={14} aria-hidden /> {phone}</a></div></div>
     <header className="site-header"><div className="wrap header-inner">
       <Brand />
-      <nav className="desktop-nav" aria-label="Main navigation"><a href="/" aria-current="page">Home</a><a href="#services">Services</a><a href="#pricing">Pricing</a><a href="#contact">Contact</a><a href="/portal?join=nurse">For nurses</a></nav>
+      <nav className="desktop-nav" aria-label="Main navigation"><a href="/" aria-current="page">Home</a><a href="#services">Services</a><a href="#pricing">Pricing</a><a href="#contact">Contact</a><a href="/portal/nurse">For nurses</a></nav>
       <div className="header-actions"><a href="/portal" className="button button-quiet"><UserRound size={17} aria-hidden /> Portal</a><a href="#request" className="button button-primary header-cta">Request Care</a><HomeActions /></div>
     </div></header>
     <main id="main-content">
@@ -92,7 +92,7 @@ export default async function Home() {
     <footer className="site-footer" id="contact"><div className="wrap footer-inner">
       <div><Brand /><p>Home nursing and medical support for families in Karachi.</p></div>
       <div><h3>Get in touch</h3><a href={phoneLink}><Phone size={16} aria-hidden /> {phone}</a><a href="tel:+923422206645"><Phone size={16} aria-hidden /> +92 342 2206645</a><a href={`mailto:${email}`}><Mail size={16} aria-hidden /> {email}</a></div>
-      <div><h3>Visit our office</h3><p><MapPin size={17} aria-hidden /> Plot R88, Sector 31C2, KDA Employees, 60 Ft Road, Korangi, Karachi</p><a href="/portal">Care portal</a><a href="/portal?join=nurse">Apply as a nurse</a></div>
+      <div><h3>Visit our office</h3><p><MapPin size={17} aria-hidden /> Plot R88, Sector 31C2, KDA Employees, 60 Ft Road, Korangi, Karachi</p><a href="/portal/family">Family portal</a><a href="/portal/nurse?view=profile">Apply as a nurse</a></div>
     </div><div className="wrap copyright">© {new Date().getFullYear()} Health Care Station</div></footer>
   </>;
 }
