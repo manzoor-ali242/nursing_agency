@@ -1,8 +1,9 @@
 import { getChatGPTUser } from "@/app/chatgpt-auth";
-import { agencyCounts, accountFor, all, db, hasOwner, nurseApplicationFor, nurseApplicationList, ownerSetupCode, recordsFor, reviewsFor } from "@/lib/agency-server";
+import { agencyCounts, accountFor, all, db, equipmentListings, hasOwner, nurseApplicationFor, nurseApplicationList, ownerSetupCode, recordsFor, reviewsFor } from "@/lib/agency-server";
 import { modules, patientRelationships, requestStatuses, reviewQuestions, reviewStatuses, services, timingOptions, type AccessGrant, type AccountRow, type Field, type RequestRow } from "@/lib/agency";
 import { toMinor } from "@/lib/care";
 import { nurseShifts } from "@/lib/care-server";
+import { equipmentChoices,equipmentGuide,equipmentModes,equipmentRate,legacyEquipmentFields,maxEquipmentQuantity,maxEquipmentSelections,maxRentalPeriods,type EquipmentMode } from "@/lib/equipment";
 import { NurseDocumentError, saveNurseApplication } from "@/lib/nurse-documents-server";
 
 export const dynamic = "force-dynamic";
@@ -152,13 +153,36 @@ async function requestCare(body: Input, account: AccountRow | null) {
   const service = choice(body, "service", "service", services.map(option => option.name));
   const timing = choice(body, "timing", "timing", timingOptions);
   if (body.website) throw new Invalid("Please submit the form again.");
+  const items = body.equipment ?? [];
+  if (!Array.isArray(items) || items.length > maxEquipmentSelections || (items.length > 0 && service !== "Medical Equipment")) {
+    throw new Invalid("Check the equipment selected for this request.");
+  }
+  const listings = items.length ? equipmentChoices(await equipmentListings(),true) : [];
+  const seen = new Set<string>();
+  const equipment = items.map(raw => {
+    const item = object(raw);
+    const key = field(item,"key","equipment reference",95);
+    const listing = listings.find(entry => entry.key === key);
+    if (!listing || seen.has(key)) throw new Invalid("An equipment selection is no longer available. Review your list and try again.",409);
+    const mode = choice(item,"mode","purchase or rental option",equipmentModes) as EquipmentMode;
+    if (!listing.modes.includes(mode)) throw new Invalid("Choose an offered option for each item.");
+    seen.add(key);
+    const quantity = integer(item,"quantity","equipment quantity",1,maxEquipmentQuantity);
+    const rate = equipmentRate(listing,mode);
+    const periods = mode === "Rent" && rate.unit ? integer(item,"periods","rental periods",1,maxRentalPeriods) : 1;
+    return { key,mode,quantity,periods,rate,name:[listing.name,listing.model].filter(Boolean).join(" · ").slice(0,180), inventoryId:key.startsWith("stock:") ? key.slice(6) : null };
+  });
   const owner = account?.role === "client" ? account.id : null;
-  const result = await db.prepare(`
+  const insert = db.prepare(`
     INSERT INTO care_requests(id,account_id,name,phone,area,service,timing,city,patient_name,relationship,care_address,care_needs,care_landmark)
     SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE (
       SELECT COUNT(*) FROM care_requests WHERE (phone=? OR account_id=?) AND created_at>=datetime('now','-1 hour')
     )<5
-  `).bind(id, owner, name, phone, area, service, timing, city, patient, relationship, address, needs, landmark, phone, owner).run();
+  `).bind(id, owner, name, phone, area, service, timing, city, patient, relationship, address, needs, landmark, phone, owner);
+  const [result] = await db.batch([insert,...equipment.map(item => db.prepare(`
+    INSERT INTO care_equipment_requests(request_id,item_key,inventory_id,name,mode,quantity,periods,rate_minor,billing_unit)
+    SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM care_requests WHERE id=?)
+  `).bind(id,item.key,item.inventoryId,item.name,item.mode,item.quantity,item.periods,item.rate.amount,item.rate.unit,id))]);
   if (!result.meta.changes) throw new Invalid("You’ve sent several requests recently. Please call the care team for help.", 429);
   return json({ reference: id.slice(0, 8).toUpperCase() }, 201);
 }
@@ -262,20 +286,38 @@ async function saveAdmin(body: Input) {
   if (action !== "record") throw new Invalid("Choose a valid action.");
   const module = modules.find(item => item.id === body.module);
   if (!module) throw new Invalid("Choose a valid module.");
-  const input = object(body.detail);
+  let input = object(body.detail);
+  if (module.id === "inventory" && !Object.hasOwn(input,"offer") && typeof input.price === "string" && typeof input.priceUnit === "string") {
+    input = {...input,...legacyEquipmentFields({ price:input.price,priceUnit:input.priceUnit })};
+  }
+  if (module.id === "inventory" && typeof input.quantity === "number") input = { ...input,quantity:String(input.quantity) };
   const detail = Object.fromEntries(module.fields.map(config => [config.key, formField(input, config)]));
   const status = choice(body, "status", "status", module.statuses);
   if (module.id === "leave" && detail.from > detail.to) throw new Invalid("The leave end date must be on or after the start date.");
   if (module.id === "payroll" && Number(detail.deductions) > Number(detail.gross)) throw new Invalid("Deductions cannot exceed gross pay.");
   if (module.id === "inventory") {
-    if (!/^\d+$/.test(detail.quantity)) throw new Invalid("Enter a whole number for stock quantity.");
-    if (detail.price && (toMinor(detail.price) === null || !detail.priceUnit)) throw new Invalid("Enter a valid PKR price and choose a price unit.");
+    integer(detail,"quantity","whole-number stock quantity",0,1000000);
+    detail.offer ||= "Rent or buy";
+    if (detail.offer === "Rent only") detail.salePrice = "";
+    if (detail.offer === "Buy only") { detail.rentalPrice = ""; detail.rentalUnit = ""; }
+    if (detail.salePrice && toMinor(detail.salePrice) === null) throw new Invalid("Enter a valid PKR sale price.");
+    if (detail.rentalPrice && (toMinor(detail.rentalPrice) === null || !detail.rentalUnit)) throw new Invalid("Enter a valid PKR rental price and choose a billing period.");
+    const template = field(input,"template","equipment template",80,true);
+    if (template && !equipmentGuide.some(item => item.key === template)) throw new Invalid("Choose a valid equipment template.");
+    detail.template = template;
   }
   if (module.id === "staff" && detail.startDate && detail.endDate && detail.endDate < detail.startDate) {
     throw new Invalid("The agency end date must be on or after the start date.");
   }
   const staffEmail = module.id === "assignments" ? detail.staffEmail : "";
-  if (id) {
+  if (id && module.id === "inventory") {
+    const revision = integer(body,"revision","inventory revision",1,Number.MAX_SAFE_INTEGER);
+    const result = await db.prepare(`
+      UPDATE agency_records SET status=?,detail=?,updated_at=CURRENT_TIMESTAMP,revision=revision+1
+      WHERE id=? AND module='inventory' AND revision=?
+    `).bind(status,JSON.stringify(detail),id,revision).run();
+    if (!result.meta.changes) throw new Invalid("This inventory item changed. Close the editor and open the latest record before saving.",409);
+  } else if (id) {
     const result = await db.prepare("UPDATE agency_records SET status=?,detail=?,staff_email=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND module=?").bind(status, JSON.stringify(detail), staffEmail, id, module.id).run();
     if (!result.meta.changes) throw new Invalid("Record not found.", 404);
   } else {

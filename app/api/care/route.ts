@@ -3,6 +3,7 @@ import { accountFor, db } from "@/lib/agency-server";
 import { services, type AccountRow } from "@/lib/agency";
 import { karachiInput, paymentMethods, rateUnits, toMinor, visitAmount, visitLength, workedMinutes, type LineItem } from "@/lib/care";
 import { attendanceRows, careInvoiceFor, careInvoices, carePlanFor, careRates, employmentStartFor, nurseShifts } from "@/lib/care-server";
+import { maxEquipmentQuantity } from "@/lib/equipment";
 
 export const dynamic = "force-dynamic";
 type Form = Record<string, unknown>;
@@ -150,6 +151,34 @@ async function completeVisitAddress(body: Form) {
     WHERE id=? AND status<>'Closed' AND trim(care_address)=''
   `).bind(address,city,landmark,id).run();
   changed(result,"The request is closed or its address has already been entered.");
+}
+
+async function updateEquipmentFulfillment(body: Form, returning: boolean) {
+  const id = text(body,"id","care reference",100);
+  const key = text(body,"key","equipment request reference",95);
+  if (returning) {
+    const result = await db.prepare(`
+      UPDATE care_equipment_requests SET returned_at=CURRENT_TIMESTAMP
+      WHERE request_id=? AND item_key=? AND issued_mode='Rent' AND issued_at IS NOT NULL AND returned_at IS NULL
+    `).bind(id,key).run();
+    changed(result,"This item has already been returned or is not an issued rental.");
+    return;
+  }
+  const inventory = text(body,"inventory","inventory item",100);
+  const mode = choice(body,"mode","fulfillment option",["Rent","Buy"]);
+  const quantity = integer(body.quantity,1,maxEquipmentQuantity);
+  const revision = integer(body.revision);
+  const result = await db.prepare(`
+    UPDATE care_equipment_requests SET inventory_id=?1,issued_mode=?2,issued_quantity=?3,issued_at=CURRENT_TIMESTAMP,
+      issued_name=(SELECT substr(json_extract(detail,'$.name') || COALESCE(' · ' || NULLIF(json_extract(detail,'$.model'),''),''),1,180)
+        FROM agency_records WHERE id=?1 AND module='inventory')
+    WHERE request_id=?4 AND item_key=?5 AND issued_at IS NULL
+      AND EXISTS(SELECT 1 FROM care_quotes q JOIN care_requests r ON r.id=q.request_id
+        WHERE q.request_id=?4 AND q.status='Accepted' AND q.revision=?6 AND r.status<>'Closed')
+      AND EXISTS(SELECT 1 FROM agency_records a WHERE a.id=?1 AND a.module='inventory' AND a.status='Available'
+        AND CAST(json_extract(a.detail,'$.quantity') AS INTEGER)>=?3)
+  `).bind(inventory,mode,quantity,id,key,revision).run();
+  changed(result,"Check the stock and accepted quote. This equipment line can be issued once.");
 }
 
 async function quoteResponse(body: Form, account: AccountRow) {
@@ -496,6 +525,8 @@ export async function POST(request: Request) {
       switch (action) {
         case "share-quote": await shareQuote(body); break;
         case "complete-visit-address": await completeVisitAddress(body); break;
+        case "issue-equipment":
+        case "return-equipment": await updateEquipmentFulfillment(body,action === "return-equipment"); break;
         case "save-rate": await saveRate(body); break;
         case "link-client": await linkClient(body); break;
         case "offer-hourly-visit": await offerHourlyVisit(body); break;

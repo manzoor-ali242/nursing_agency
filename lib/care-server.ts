@@ -1,6 +1,7 @@
 import { all, db, equipmentListings } from "@/lib/agency-server";
 import type { AccountRow } from "@/lib/agency";
 import type { AdminCarePlan, AdminCareShift, AttendanceRow, CarePlan, CareRate, Invoice, InvoicedVisit, InvoiceSummary, LineItem, NursePayStatement, NurseShift, Payment, PublicShift, Quote, VisitPricing } from "@/lib/care";
+import type { AdminEquipmentRequestLine, EquipmentRequestLine } from "@/lib/equipment";
 
 const publicShiftFields = `s.id,s.request_id,s.nurse_name,s.qualification,s.starts_at,s.ends_at,s.status,s.visit_minutes,
   CASE WHEN s.attendance_status='Approved' THEN s.check_in_at END AS verified_in,
@@ -46,15 +47,20 @@ export async function carePlanFor(account: AccountRow, id: string): Promise<Care
     quote: quote ? { ...withItems<Omit<Quote,"visit">>(quote),visit:quote.visit ? JSON.parse(quote.visit) as VisitPricing : null } : null,
     invoices,
   };
+  const requestedEquipment = `SELECT item_key AS key,name,mode,quantity,periods,rate_minor,billing_unit,issued_name,
+    issued_at,issued_quantity,issued_mode,returned_at`;
   if (!admin) {
-    const shifts = await all<PublicShift>(`
-      SELECT ${publicShiftFields} FROM care_shifts s WHERE request_id=? AND status<>'Cancelled'
-        AND (booking_phase IS NULL OR booking_phase='Confirmed') ORDER BY starts_at
-    `, id);
+    const [shifts,equipmentRequests] = await Promise.all([
+      all<PublicShift>(`
+        SELECT ${publicShiftFields} FROM care_shifts s WHERE request_id=? AND status<>'Cancelled'
+          AND (booking_phase IS NULL OR booking_phase='Confirmed') ORDER BY starts_at
+      `, id),
+      all<EquipmentRequestLine>(`${requestedEquipment} FROM care_equipment_requests WHERE request_id=? ORDER BY name,item_key`,id),
+    ]);
     const { phone: _phone, account_id: _accountId, account_email: _accountEmail, ...clientRequest } = request;
-    return { ...shared, request: clientRequest, role: "client", shifts };
+    return { ...shared, request: clientRequest, role: "client", shifts, equipmentRequests };
   }
-  const [shifts, nurses, rate, equipment] = await Promise.all([
+  const [shifts, nurses, rate, equipment, equipmentRequests] = await Promise.all([
     all<AdminCareShift>(`
       SELECT ${privateShiftFields},COALESCE(n.name,a.name) AS staff_name
       FROM care_shifts s JOIN accounts a ON a.id=s.staff_id LEFT JOIN nurse_applications n ON n.account_id=a.id
@@ -68,8 +74,9 @@ export async function carePlanFor(account: AccountRow, id: string): Promise<Care
     `),
     db.prepare("SELECT service,unit,amount_minor,note,published FROM care_rates WHERE service=?").bind(request.service).first<CareRate>(),
     equipmentListings(false),
+    all<AdminEquipmentRequestLine>(`${requestedEquipment},inventory_id FROM care_equipment_requests WHERE request_id=? ORDER BY name,item_key`,id),
   ]);
-  return { ...shared, request, role: "admin", shifts, nurses, rate, equipment };
+  return { ...shared, request, role: "admin", shifts, nurses, rate, equipment, equipmentRequests };
 }
 
 export async function employmentStartFor(email: string) {

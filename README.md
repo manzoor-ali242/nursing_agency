@@ -16,6 +16,7 @@ node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0004_hourly_visits.sql
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0005_portal_workflows.sql
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0006_role_portals.sql
+node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0007_equipment_requests.sql
 npm run dev
 ```
 
@@ -58,7 +59,7 @@ The administrator sees searchable application cards under **Nurse applications**
 
 - **Nurse applications** includes **Copy nurse application link**. Share the same link with multiple applicants. Each signs in and submits a private application.
 - **Care requests** includes **Copy family intake link**. The form requires the requester’s phone, the person receiving care, their relationship, city, area and full visit or delivery address. Families can add a landmark or care needs. Signed-in families see their intake, quotes, and invoices in their own portal. For a guest request, the administrator verifies the family and links their portal account. If an earlier request lacks a street address, confirm it with the family and add it to the care plan before issuing a new quote or invoice.
-- **Equipment & inventory** lets the owner keep an item private or publish it with an optional PKR price and unit. An available item with positive stock appears on the site once published. The quote editor can add equipment from inventory. The quote retains its agreed line items when the catalogue changes.
+- **Equipment & inventory** lets the owner create items from a template or from scratch. Each record holds its SKU, category, model, warehouse location, stock, public description, and sale and rental pricing in PKR. The public catalogue shows published records with available stock and equipment guides for enquiries.
 - **Nursing staff** stores employment dates, contact details, availability and credentials. A saved profile shows visit history, verified time and payment for the matching email. The nurse can see their own agency start date, assignments, attendance and earnings.
 - **Users & access** lets the single owner preassign a family or staff role by verified sign-in email, revoke a pending grant, or change an existing role. Share the portal link with the person after adding access.
 
@@ -66,5 +67,16 @@ The administrator sees searchable application cards under **Nurse applications**
 - Files use permitted extensions and signature checks, size limits, generated storage keys and authenticated downloads. Certificate and identity files are delivered as downloads. The test environment should use sample files without real identity information. [OWASP file upload guidance](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html)
 
 Clients can see care requests they submitted while signed in and their own reviews. Administrators handle guest requests from the Care requests register. Staff can see their own shift summaries. The server checks access for each protected operation and export. The finance workspace provides manual registers and CSV exports for agency records.
+
+## Equipment catalogue and stock
+
+1. Open `/equipment` to search by name, use, model or category. Families can select up to twelve kinds of equipment and request a single quote with quantities, rental or purchase preference, rental term when listed, contact details and delivery address.
+2. In **Admin portal → Equipment & inventory**, add or edit a record. Choose **Published** to show available stock in the catalogue. Leave a price blank to display **Ask for price**. The guide covers common equipment on enquiry. A guide entry does not add units to agency stock.
+3. Open **View equipment requests** from the inventory register. The care plan shows the requested items and their estimates at the time of submission. The quote starts with those items. Confirm current rates and enter any delivery, setup, deposit or pickup costs as agreed quote lines.
+4. After the quote is accepted, use **Record equipment delivered** to select the actual stock item and confirm quantity. Stock is reduced when the delivery is recorded. A checked rental return adds those units back once. Sales use the delivery step and have no rental return action.
+
+Karachi providers list both purchase and rental, with different billing periods and inclusions. On 6 December 2026, Care Gas Services listed a manual bed at PKR 12,000 per month, while Sehet.pk listed a manual bed package at PKR 18,000 per month. The different listings illustrate why the catalogue uses the agency’s own prices and confirms terms in the quote. [Care Gas Services monthly rentals](https://oxygenpakistan.com/product-category/medical-equipment-monthly-rental/) · [Sehet.pk rental and sale](https://sehet.pk/services/medical-equipments/medical-equipment-rent-sale)
+
+The equipment guide draws on Karachi catalogues that include powered and manual beds, mobility aids, respiratory equipment, monitoring and home-care accessories. [Ansha Healthcare catalogue](https://anshahealthcare.com/medical-equipment) · [Shifa Home Health Care equipment](https://shifahomehealthcare.org/medical-equipment-rent-and-purchase/) · [Aga Khan University Hospital home health services](https://hospitals.aku.edu/pakistan/health-solutions/Documents/AKUH%20Medical%20Tourism%20-%20Brochure%20-%20May%202025.pdf#page=111)
 
 The branding and service information come from the supplied Health Care Station material. The homepage uses an illustrative nurse photograph generated with the built-in image tool.

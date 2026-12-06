@@ -1,8 +1,9 @@
+import type { AdminEquipmentRequestLine, EquipmentListing, EquipmentRequestLine } from "@/lib/equipment";
+
 export const rateUnits = ["Visit", "Hour", "Session", "8-hour shift", "12-hour shift", "24-hour period", "Rental day", "Week", "Month"] as const;
 export const paymentMethods = ["Bank transfer", "Cash", "Mobile wallet", "Cheque", "Other"] as const;
 
 export type CareRate = { service: string; unit: string; amount_minor: number; note: string; published: number };
-export type EquipmentListing = { id: string; name: string; amount: number | null; unit: string | null; description: string | null };
 export type LineItem = { description: string; quantity: number; unit: string; amount_minor: number };
 export type VisitPricing = { starts_at: string; ends_at: string; minutes: number; hourly_minor: number; address: string };
 export type InvoicedVisit = Omit<VisitPricing,"address"> & { nurse_name: string; qualification: string };
@@ -41,13 +42,15 @@ export type CareRequestDetails = {
 export type CarePlan = {
   role: "client"; request: CareRequestDetails; quote: Quote | null;
   shifts: PublicShift[]; invoices: InvoiceSummary[];
+  equipmentRequests: EquipmentRequestLine[];
 };
-export type AdminCarePlan = Omit<CarePlan, "role" | "request" | "shifts"> & {
+export type AdminCarePlan = Omit<CarePlan, "role" | "request" | "shifts" | "equipmentRequests"> & {
   role: "admin"; request: CareRequestDetails & { phone: string; account_id: string | null; account_email: string | null };
   shifts: AdminCareShift[];
   nurses: { id: string; name: string; email: string; qualification: string }[];
   rate: CareRate | null;
   equipment: EquipmentListing[];
+  equipmentRequests: AdminEquipmentRequestLine[];
 };
 
 const wholeCurrency = new Intl.NumberFormat("en-PK", { maximumFractionDigits: 0 });

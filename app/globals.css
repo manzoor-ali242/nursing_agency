@@ -165,6 +165,42 @@ textarea{min-height:100px;resize:vertical}
 .saved-nurse-profile dd{overflow-wrap:anywhere}
 .profile-back{justify-self:start}
 .intake-privacy{font-size:.9rem;line-height:1.4}
+.equipment-page{background:radial-gradient(ellipse at 10% 6%,#dff3ed,transparent 37%),var(--wash)}
+.equipment-main{padding-block:clamp(26px,5vw,64px)}
+.equipment-intro{margin-bottom:25px}
+.equipment-intro h1{color:var(--deep);font-size:clamp(2.25rem,5vw,3.6rem);line-height:1.06;letter-spacing:-.05em}
+.equipment-intro p{max-width:660px;color:var(--muted);margin-top:12px}
+.equipment-workspace{display:grid;gap:24px}
+.equipment-filters{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:14px;max-width:750px}
+.equipment-filters .search-input input{width:100%}
+.equipment-filters select,.equipment-filters .search-input{min-height:44px}
+.equipment-selection{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px 16px;padding:13px 16px;background:white;border:1px solid var(--line);border-radius:12px}
+.equipment-selection-active{position:sticky;top:8px;z-index:2;box-shadow:0 8px 22px #153c3220}
+.equipment-selection>div,.equipment-request-rate{display:flex;align-items:center;gap:10px}
+.equipment-selection h2,.equipment-request-selection h2{font-size:1.1rem;line-height:1.3}
+.equipment-selection>a{grid-column:2;grid-row:1}
+.equipment-selection ul{display:flex;flex-wrap:wrap;gap:6px;list-style:none;margin:0;padding:0;grid-column:1/-1;max-height:70px;overflow:auto}
+.equipment-selection li button{display:flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:999px;background:var(--wash);padding:5px 10px;color:var(--deep);cursor:pointer}
+.equipment-workspace section>h2{font-size:1.5rem;letter-spacing:-.025em}
+.equipment-workspace section>p{margin-top:4px}
+.equipment-cards{margin-top:12px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:14px}
+.equipment-card{display:flex;flex-direction:column;gap:8px;padding:17px;background:white;border:1px solid var(--line);border-radius:14px}
+.equipment-card h3{font-size:1.07rem;line-height:1.3}
+.equipment-category,.equipment-model{font-size:.86rem;color:var(--muted)}
+.equipment-card-pricing{margin-top:auto;display:grid;gap:4px;padding:9px 0;color:var(--deep)}
+.equipment-card-pricing p{display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;font-size:.9rem}
+.equipment-card .button{align-self:flex-start}
+.equipment-browse{margin-top:16px}
+.equipment-no-results{display:grid;gap:12px;justify-items:start}
+.equipment-request-selection{display:grid;gap:9px;border:1px solid var(--line);border-radius:10px;background:var(--wash);padding:12px}
+.equipment-request-line{border:1px solid var(--line);border-radius:9px;padding:9px;margin:0;min-width:0}
+.equipment-request-line legend{color:var(--deep);font-weight:800;padding-inline:4px}
+.equipment-request-inputs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,104px),1fr));gap:8px}
+.equipment-request-rate{justify-content:space-between;flex-wrap:wrap;margin-top:6px;font-size:.875rem}
+@media(max-width:520px){
+  .equipment-filters,.equipment-selection{grid-template-columns:minmax(0,1fr)}
+  .equipment-selection>a{grid-column:1;grid-row:auto;justify-self:start}
+}
 .test-signin{width:100%;padding:14px 0;border-block:1px solid var(--line)}
 .test-signin h2,.setup-panel h2{font-size:1.15rem;letter-spacing:-.03em}
 .test-signin p,.setup-panel p{font-size:.875rem;color:var(--muted);margin-top:3px}

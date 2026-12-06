@@ -1,7 +1,8 @@
 import { env } from "cloudflare:workers";
 import type { ChatGPTUser } from "@/app/chatgpt-auth";
 import { modules, type AccountRow, type AgencyRecord, type ReviewRow } from "@/lib/agency";
-import { toMinor, type EquipmentListing } from "@/lib/care";
+import { toMinor } from "@/lib/care";
+import { equipmentOffers, inventoryCategories, legacyEquipmentFields, rentalUnits, type EquipmentListing } from "@/lib/equipment";
 import { nurseApplicationPageSize, nurseApplicationStatuses, type AdminNurseApplication, type NurseApplication, type NurseApplicationList, type NurseApplicationStatus } from "@/lib/nurse-applications";
 
 const runtime = env as { DB: D1Database; HCS_OWNER_SETUP_CODE?: string };
@@ -41,20 +42,29 @@ export async function all<T>(query: string, ...args: (string | number)[]) {
 
 export async function recordsFor(module: string) {
   const rows = await all<Omit<AgencyRecord, "detail"> & { detail: string }>(
-    "SELECT id,status,detail,created_at FROM agency_records WHERE module=? ORDER BY created_at DESC", module,
+    "SELECT id,status,detail,created_at,revision FROM agency_records WHERE module=? ORDER BY created_at DESC", module,
   );
   return rows.map(record => ({ ...record, detail: JSON.parse(record.detail) as Record<string, string> }));
 }
 
 export async function equipmentListings(publishedOnly = true): Promise<EquipmentListing[]> {
-  const rows = await all<{ id:string; name:string; price:string | null; unit:string | null; description:string | null }>(`
-    SELECT id,json_extract(detail,'$.name') AS name,json_extract(detail,'$.price') AS price,
-      json_extract(detail,'$.priceUnit') AS unit,json_extract(detail,'$.publicNotes') AS description
+  const rows = await all<{ id:string; detail:string }>(`
+    SELECT id,detail
     FROM agency_records WHERE module='inventory' AND status='Available'
       AND (?=0 OR json_extract(detail,'$.visibility')='Published') AND CAST(json_extract(detail,'$.quantity') AS INTEGER)>0
-    ORDER BY name COLLATE NOCASE,id
+    ORDER BY json_extract(detail,'$.name') COLLATE NOCASE,id
   `, publishedOnly ? 1 : 0);
-  return rows.map(({ id,name,price,unit,description }) => ({ id,name,amount:price ? toMinor(price) : null,unit,description }));
+  return rows.map(({ id,detail }) => {
+    const item = legacyEquipmentFields(JSON.parse(detail) as Record<string,string>);
+    const category = inventoryCategories.find(entry => entry === item.category) ?? "Other equipment";
+    const offer = equipmentOffers.find(entry => entry === item.offer) ?? "Rent or buy";
+    return {
+      id,name:item.name,category,offer,description:item.publicNotes ?? "",model:item.model ?? "",template:item.template ?? "",
+      saleAmount:offer !== "Rent only" && item.salePrice ? toMinor(item.salePrice) : null,
+      rentalAmount:offer !== "Buy only" && item.rentalPrice ? toMinor(item.rentalPrice) : null,
+      rentalUnit:rentalUnits.find(unit => unit === item.rentalUnit) ?? null,
+    };
+  });
 }
 
 export async function reviewsFor(accountId?: string) {

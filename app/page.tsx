@@ -34,7 +34,7 @@ export default async function Home() {
     <div className="utility"><div className="wrap utility-inner"><span><MapPin size={15} aria-hidden /> Serving families across Karachi</span><a href={phoneLink}><Phone size={14} aria-hidden /> {phone}</a></div></div>
     <header className="site-header"><div className="wrap header-inner">
       <Brand />
-      <nav className="desktop-nav" aria-label="Main navigation"><a href="/" aria-current="page">Home</a><a href="#services">Services</a><a href="#pricing">Pricing</a><a href="#contact">Contact</a><a href="/portal/nurse">For nurses</a></nav>
+      <nav className="desktop-nav" aria-label="Main navigation"><a href="/" aria-current="page">Home</a><a href="#services">Services</a><a href="/equipment">Equipment</a><a href="#pricing">Pricing</a><a href="/portal/nurse">For nurses</a></nav>
       <div className="header-actions"><a href="/portal" className="button button-quiet"><UserRound size={17} aria-hidden /> Portal</a><a href="#request" className="button button-primary header-cta">Request Care</a><HomeActions /></div>
     </div></header>
     <main id="main-content">
@@ -57,7 +57,7 @@ export default async function Home() {
           <div className="icon-tile"><AgencyIcon name={service.icon} /></div>
           <h3>{service.name}</h3><p>{service.description}</p>
           <details><summary>Service details</summary><p>{service.detail}</p></details>
-          <a className="text-link" href={`?service=${encodeURIComponent(service.name)}#request`}>Request this service</a>
+          <a className="text-link" href={service.name === "Medical Equipment" ? "/equipment" : `?service=${encodeURIComponent(service.name)}#request`}>{service.name === "Medical Equipment" ? "Browse equipment and prices" : "Request this service"}</a>
         </article>)}</div>
       </div></section>
       <section className="wrap section-space pricing-section" id="pricing"><div>
@@ -72,12 +72,15 @@ export default async function Home() {
       </dl></section>
       {equipment.length > 0 && <section className="wrap section-space" id="equipment">
         <div className="section-head"><h2>Equipment for home care</h2><p>Ask our team to confirm availability and delivery.</p></div>
-        <div className="services-grid">{equipment.map(item => <article className="service-card" key={item.id}>
+        <div className="services-grid">{equipment.slice(0,3).map(item => <article className="service-card" key={item.id}>
           <span className="icon-tile"><AgencyIcon name="bed" /></span><h3>{item.name}</h3>
           {item.description && <p>{item.description}</p>}
-          <p><strong>{item.amount === null ? "Price on request" : `From ${pkr(item.amount)}${item.unit ? ` / ${item.unit.toLowerCase()}` : ""}`}</strong></p>
-          <a className="text-link" href={`/request-care?service=Medical+Equipment&equipment=${encodeURIComponent(item.name)}`}>Ask about this equipment</a>
+          {item.saleAmount !== null && <p><strong>Buy {pkr(item.saleAmount)}</strong> / item</p>}
+          {item.rentalAmount !== null && <p><strong>Rent {pkr(item.rentalAmount)}</strong> / {item.rentalUnit?.toLowerCase()}</p>}
+          {item.saleAmount === null && item.rentalAmount === null && <p>Price on request</p>}
+          <a className="text-link" href={`/request-care?service=Medical+Equipment&item=${encodeURIComponent(`stock:${item.id}`)}`}>Ask about this equipment</a>
         </article>)}</div>
+        <a className="button button-light equipment-browse" href="/equipment">View full equipment catalogue</a>
       </section>}
       <section className="wrap section-space about" id="about">
         <div><p className="eyebrow section-kicker">ABOUT HEALTH CARE STATION</p><h2>Care that fits <em>life at home</em></h2><p>Health Care Station has served families in Karachi since 2014. Our coordinators help match your family with the right nursing staff, home visit or equipment for your situation.</p><a className="button button-primary" href="#request">Talk to the care team</a></div>

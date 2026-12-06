@@ -3,23 +3,37 @@
 import { CalendarDays, CheckCircle2, Menu, X } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { patientRelationships, services, timingOptions } from "@/lib/agency";
+import { pkr } from "@/lib/care";
+import { equipmentRate,maxEquipmentQuantity,maxRentalPeriods,type EquipmentChoice,type EquipmentMode } from "@/lib/equipment";
 
 export function HomeActions() {
   const [open, setOpen] = useState(false);
   return <div className="mobile-menu">
     <button className="button button-light icon-button" type="button" aria-label={open ? "Close navigation" : "Open navigation"} aria-expanded={open} aria-controls="mobile-navigation" onClick={() => setOpen(!open)}>{open ? <X size={22} /> : <Menu size={22} />}</button>
-    {open && <nav id="mobile-navigation" className="mobile-panel" aria-label="Mobile navigation" onClick={() => setOpen(false)}><a href="/">Home</a><a href="#services">Services</a><a href="#pricing">Pricing</a><a href="#about">About</a><a href="#contact">Contact</a><a href="/portal/nurse">Nurse portal</a><a href="/portal">Care portals</a><a href="#request">Request care</a></nav>}
+    {open && <nav id="mobile-navigation" className="mobile-panel" aria-label="Mobile navigation" onClick={() => setOpen(false)}><a href="/">Home</a><a href="#services">Services</a><a href="/equipment">Equipment</a><a href="#pricing">Pricing</a><a href="#contact">Contact</a><a href="/portal/nurse">Nurse portal</a><a href="/portal">Care portals</a><a href="#request">Request care</a></nav>}
   </div>;
 }
 
-export function CareRequest({ standalone = false }: { standalone?: boolean }) {
-  const [service, setService] = useState("");
+type DraftEquipment = { choice: EquipmentChoice; mode: EquipmentMode; quantity: string; periods: string };
+
+export function CareRequest({ standalone = false, initialService = "", selections = [], unavailableSelections = 0 }: {
+  standalone?: boolean; initialService?: string; selections?: EquipmentChoice[]; unavailableSelections?: number;
+}) {
+  const [service, setService] = useState(services.some(option => option.name === initialService) ? initialService : "");
+  const [items,setItems] = useState<DraftEquipment[]>(() => selections.map(choice => ({
+    choice,mode:choice.modes.length === 1 ? choice.modes[0] : "Either",quantity:"1",periods:"1",
+  })));
   const [contact, setContact] = useState<Record<string, FormDataEntryValue>>();
   const [details, setDetails] = useState<Record<string, FormDataEntryValue>>();
   const [equipment, setEquipment] = useState("");
   const [result, setResult] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const equipmentService = service === "Medical Equipment";
+
+  function updateItem(key: string, change: Partial<Omit<DraftEquipment,"choice">>) {
+    setItems(current => current.map(item => item.choice.key === key ? { ...item,...change } : item));
+  }
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -41,7 +55,9 @@ export function CareRequest({ standalone = false }: { standalone?: boolean }) {
     try {
       const response = await fetch("/api/agency", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "request", ...contact, ...values }),
+        body: JSON.stringify({ action: "request", ...contact, ...values, equipment:equipmentService ? items.map(item => ({
+          key:item.choice.key,mode:item.mode,quantity:item.quantity,periods:item.periods,
+        })) : [] }),
       });
       const data = await response.json() as { error?: string; reference?: string };
       if (!response.ok) throw new Error(data.error || "Your request could not be submitted.");
@@ -60,7 +76,7 @@ export function CareRequest({ standalone = false }: { standalone?: boolean }) {
   return <div className="request-card" id="request">
     <div className="request-title"><span className="icon-tile"><CalendarDays size={21} strokeWidth={1.8} aria-hidden /></span><Heading>Request home care</Heading></div>
     {result ? <div className="request-success" role="status"><CheckCircle2 size={36} aria-hidden /><h3>Request received</h3><p>Our care team will call you to discuss availability and next steps. Keep your reference handy if you submitted as a guest.</p><p>Reference <strong>{result}</strong></p>
-      <div className="care-actions"><a className="button button-primary" href="/portal/family">Open family portal</a><button className="button button-light" type="button" onClick={() => { setResult(""); setContact(undefined); setDetails(undefined); }}>Send another request</button></div>
+      <div className="care-actions"><a className="button button-primary" href="/portal/family">Open family portal</a><button className="button button-light" type="button" onClick={() => { setResult(""); setContact(undefined); setDetails(undefined); setItems([]); }}>Send another request</button></div>
     </div> : <>
       <p className="request-intro">{contact && !standalone ? "Tell us who needs care and where the visit will take place." : "Share your details and our coordinators will call you."}</p>
       <form onSubmit={submit} className="request-form" key={showContact ? "contact" : "details"}>
@@ -71,6 +87,31 @@ export function CareRequest({ standalone = false }: { standalone?: boolean }) {
           <label>When do you need care?<select name="timing" defaultValue={String(contact?.timing ?? details?.timing ?? "")} required><option value="" disabled>Select timing</option>{timingOptions.map(option => <option key={option}>{option}</option>)}</select></label>
         </>}
         {showDetails && <>
+          {equipmentService && <div className="intake-wide equipment-request-selection">
+            <h2>Requested equipment</h2>
+            {unavailableSelections > 0 && <p className="muted" role="status">Some selections are no longer listed. Search the catalogue again or describe what you need below.</p>}
+            {items.map(item => {
+              const rate = equipmentRate(item.choice,item.mode);
+              const rentalTerm = item.mode === "Rent" && rate.unit;
+              const total = rate.amount === null ? null : rate.amount * Number(item.quantity) * (rentalTerm ? Number(item.periods) : 1);
+              return <fieldset className="equipment-request-line" key={item.choice.key}>
+                <legend>{item.choice.name}{item.choice.model && ` · ${item.choice.model}`}</legend>
+                <div className="equipment-request-inputs">
+                  <label>Option<select value={item.mode} onChange={event => updateItem(item.choice.key,{ mode:event.target.value as EquipmentMode })}>
+                    {item.choice.modes.map(mode => <option value={mode} key={mode}>{mode === "Either" ? "Ask about both" : mode}</option>)}
+                  </select></label>
+                  <label>Units<input type="number" min={1} max={maxEquipmentQuantity} step={1} required value={item.quantity}
+                    onChange={event => updateItem(item.choice.key,{ quantity:event.target.value })} /></label>
+                  {rentalTerm && <label>{rate.unit}s to rent<input type="number" min={1} max={maxRentalPeriods} step={1} required value={item.periods}
+                    onChange={event => updateItem(item.choice.key,{ periods:event.target.value })} /></label>}
+                </div>
+                <div className="equipment-request-rate"><p>{total === null ? "Price on request" : `Estimate ${pkr(total)} · ${pkr(rate.amount ?? 0)} / ${rate.unit?.toLowerCase()}`}</p>
+                  <button type="button" className="text-link inline-button" onClick={() => setItems(current => current.filter(entry => entry.choice.key !== item.choice.key))}>Remove<span className="sr-only"> {item.choice.name}</span></button>
+                </div>
+              </fieldset>;
+            })}
+            <a className="text-link" href="/equipment">{items.length ? "Back to the equipment catalogue" : "Browse equipment and prices"}</a>
+          </div>}
           <label>Person receiving care<input name="patient" required maxLength={110} defaultValue={String(details?.patient ?? "")} /></label>
           <label>Your relationship<select name="relationship" required defaultValue={String(details?.relationship ?? "")}><option value="">Select a relationship</option>
             {patientRelationships.map(option => <option key={option}>{option}</option>)}
@@ -84,7 +125,7 @@ export function CareRequest({ standalone = false }: { standalone?: boolean }) {
         </>}
         <div className="trap" aria-hidden="true"><label>Website<input name="website" tabIndex={-1} autoComplete="off" /></label></div>
         {error && <p className="form-error" role="alert">{error}</p>}
-        {showDetails && <p className="intake-wide muted intake-privacy">The assigned nurse can see your visit address and contact number to arrange the visit.</p>}
+        {showDetails && <p className="intake-wide muted intake-privacy">{equipmentService ? "The care team uses this address to confirm delivery and setup." : "The assigned nurse can see your visit address and contact number to arrange the visit."}</p>}
         <div className="care-actions intake-wide">
           {!showContact && <button type="button" className="button button-light" disabled={busy} onClick={event => {
             const form = event.currentTarget.form;

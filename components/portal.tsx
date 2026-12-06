@@ -11,6 +11,8 @@ import { NurseProfilePanel } from "@/components/nurse-profile-panel";
 import { modules, requestStatuses, reviewQuestions, reviewStatuses, type AccessGrant, type AccountRow, type AgencyRecord, type RequestRow, type ReviewRow } from "@/lib/agency";
 import { readAgency, saveAgency } from "@/lib/agency-client";
 import { portalWorkspaces, type PortalWorkspace } from "@/lib/portal";
+import { pkr, toMinor } from "@/lib/care";
+import { equipmentGuide, legacyEquipmentFields } from "@/lib/equipment";
 
 type Module = (typeof modules)[number];
 type Counts = { requests: number; reviews: number; accounts: number; pendingApplications: number; pendingAttendance: number; records: { id: string; count: number }[] };
@@ -145,6 +147,9 @@ function Editor({ edit, module, admin, close, saved }: { edit: Edit; module?: Mo
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [showHistory,setShowHistory] = useState(false);
+  const inventory = edit.type === "record" && module?.id === "inventory";
+  const savedDetails = edit.type === "record" ? edit.record?.detail : undefined;
+  const defaults = inventory && savedDetails ? legacyEquipmentFields(savedDetails) : savedDetails;
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
@@ -167,7 +172,7 @@ function Editor({ edit, module, admin, close, saved }: { edit: Edit; module?: Mo
       signature: data.signature, date: data.date, remarks: data.remarks,
       checks: reviewQuestions.map((_, index) => ({ answer: data[`check-${index}`], note: data[`note-${index}`] })),
     };
-    return { action: "record", module: module?.id, id: edit.record?.id, status: data.status, detail: data };
+    return { action: "record", module: module?.id, id: edit.record?.id, revision: edit.record?.revision, status: data.status, detail: data };
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -210,11 +215,21 @@ function Editor({ edit, module, admin, close, saved }: { edit: Edit; module?: Mo
         {admin && <><label>Status<select name="status" defaultValue={edit.record.status}>{reviewStatuses.map(status => <option key={status}>{status}</option>)}</select></label><label>Internal note<textarea name="note" defaultValue={edit.record.internal_note} maxLength={2500} /></label></>}
       </> : <ReviewFields />)}
       {edit.type === "record" && module && <>
+        {inventory && <label>Equipment template<select name="template" defaultValue={defaults?.template ?? ""} onChange={event => {
+          const template = equipmentGuide.find(item => item.key === event.target.value);
+          if (!template) return;
+          for (const [key,value] of Object.entries({ name:template.name,category:template.category,publicNotes:template.description })) {
+            const field = event.currentTarget.form?.elements.namedItem(key);
+            if ((field instanceof HTMLInputElement || field instanceof HTMLSelectElement || field instanceof HTMLTextAreaElement) && !field.value) field.value = value;
+          }
+        }}>
+          <option value="">Custom equipment</option>{equipmentGuide.map(template => <option key={template.key} value={template.key}>{template.name}</option>)}
+        </select></label>}
         <div className="fields-grid">{module.fields.map(field => <label className={field.type === "textarea" ? "full" : undefined} key={field.key}>{field.label}
-          {field.options ? <select name={field.key} required={!field.optional} defaultValue={edit.record?.detail[field.key] || (field.key === "visibility" ? "Private" : "")}>
-            {field.key !== "visibility" && <option value="">Select a unit</option>}
+          {field.options ? <select name={field.key} required={!field.optional} defaultValue={defaults?.[field.key] || (field.key === "visibility" ? "Private" : field.key === "offer" ? "Rent or buy" : "")}>
+            {field.key !== "visibility" && field.key !== "offer" && <option value="">Select an option</option>}
             {field.options.map(option => <option key={option}>{option}</option>)}
-          </select> : field.type === "textarea" ? <textarea name={field.key} maxLength={2500} required={!field.optional} defaultValue={edit.record?.detail[field.key]} /> : <input name={field.key} type={field.type ?? "text"} maxLength={180} required={!field.optional} min={field.type === "number" ? 0 : undefined} step={field.type === "number" ? (field.key === "quantity" ? 1 : ".01") : undefined} defaultValue={edit.record?.detail[field.key]} />}
+          </select> : field.type === "textarea" ? <textarea name={field.key} maxLength={2500} required={!field.optional} defaultValue={defaults?.[field.key]} /> : <input name={field.key} type={field.type ?? "text"} maxLength={180} required={!field.optional} min={field.type === "number" ? 0 : undefined} step={field.type === "number" ? (field.key === "quantity" ? 1 : ".01") : undefined} defaultValue={defaults?.[field.key]} />}
         </label>)}</div>
         <label>Status<select name="status" defaultValue={edit.record?.status ?? module.statuses[0]}>{module.statuses.map(status => <option key={status}>{status}</option>)}</select></label>
       </>}
@@ -324,6 +339,19 @@ export function Portal({ signOut, workspace, account, canSetUp, initialSection }
       return <PageTable columns={["Shift", "Date", "Time", "Area", "Status"]} rows={(filtered as Shift[]).map(row => [row.name, dateLabel(row.date), `${row.start}–${row.end}`, row.area, badge(row.status)])} message={search ? "No shifts match your search." : "No shifts are assigned to your account yet."} />;
     }
     if (!module) return null;
+    if (module.id === "inventory") {
+      return <PageTable columns={["Equipment","SKU","Units in stock","Sale price","Rental price","Visibility","Status","Details"]}
+        rows={(filtered as AgencyRecord[]).map(record => {
+          const item = legacyEquipmentFields(record.detail);
+          const sale = item.offer !== "Rent only" && item.salePrice ? toMinor(item.salePrice) : null;
+          const rent = item.offer !== "Buy only" && item.rentalPrice ? toMinor(item.rentalPrice) : null;
+          return [
+            <div key="equipment"><strong>{item.name}</strong>{(item.category || item.model) && <p className="muted">{[item.category,item.model].filter(Boolean).join(" · ")}</p>}</div>,
+            item.sku,item.quantity,sale === null ? "—" : pkr(sale),rent === null ? "—" : `${pkr(rent)} / ${item.rentalUnit.toLowerCase()}`,
+            item.visibility || "Private",badge(record.status),open("Edit",{ type:"record",record }),
+          ];
+        })} message={search ? "No equipment matches your search." : "Add your first item to start tracking stock and prices."} />;
+    }
     const visibleFields = module.fields.filter(field => field.type !== "textarea").slice(0, 4);
     return <PageTable columns={[...visibleFields.map(field => field.label), "Status", "Details"]} rows={(filtered as AgencyRecord[]).map(row => [
       ...visibleFields.map(field => field.type === "date" ? dateLabel(row.detail[field.key] || "") : (row.detail[field.key] || "—")), badge(row.status), open("Edit", { type: "record", record: row }),
@@ -355,11 +383,12 @@ export function Portal({ signOut, workspace, account, canSetUp, initialSection }
         </div><div className="portal-actions">
           {module && <><a className="button button-light" href={`/api/agency/export?module=${module.id}`}>Export CSV</a>{module.id !== "assignments" && <button className="button button-primary" onClick={() => setEdit({ type: "record" })}><Plus size={17} aria-hidden /> Add {module.item}</button>}</>}
           {section === "assignments" && <button className="button button-primary" onClick={() => choose("requests")}>Assign from a care request</button>}
+          {section === "inventory" && <><a className="button button-light" href="/equipment">View public catalogue</a><button className="button button-light" onClick={() => { choose("requests"); setSearch("Medical Equipment"); }}>View equipment requests</button></>}
           {section === "attendance" && <button className="button button-light" onClick={() => choose("care-attendance")}>Open care attendance</button>}
           {section === "nurse-applications" && admin && <CopyFormLink key={section} path="/portal/nurse?view=profile" label="Copy nurse application link" />}
           {section === "requests" && admin && <CopyFormLink key={section} path="/request-care" label="Copy family intake link" />}
           {section === "users" && admin && <><CopyFormLink key={section} path="/portal" label="Copy portal link" /><button className="button button-primary" onClick={() => setEdit({ type:"grant" })}><Plus size={17} aria-hidden /> Add portal access</button></>}
-          {section === "my-requests" && <a className="button button-primary" href="/request-care"><Plus size={17} aria-hidden /> Request care</a>}
+          {section === "my-requests" && <><a className="button button-light" href="/equipment">Browse equipment</a><a className="button button-primary" href="/request-care"><Plus size={17} aria-hidden /> Request care</a></>}
           {section === "my-reviews" && <button className="button button-primary" onClick={() => setEdit({ type: "review" })}><Plus size={17} aria-hidden /> Write a review</button>}
         </div></div>
         {canSetUp && <div className="portal-card setup-panel">
