@@ -27,7 +27,8 @@ export default async function WorkspacePage({ params, searchParams }: Props) {
   const entry = portalWorkspaces[workspace];
   const view = (await searchParams).view;
   const profile = workspace === "nurse" && view === "profile";
-  const returnTo = `/portal/${workspace}${profile ? "?view=profile" : ""}`;
+  const invoices = workspace === "admin" && view === "invoices";
+  const returnTo = `/portal/${workspace}${profile ? "?view=profile" : invoices ? "?view=invoices" : ""}`;
   const user = await getChatGPTUser();
   const account = user && await accountFor(user);
   const signOut = chatGPTSignOutPath(returnTo);
@@ -58,6 +59,6 @@ export default async function WorkspacePage({ params, searchParams }: Props) {
     </div></main>;
   }
   return <Portal workspace={workspace} account={account} canSetUp={canSetUp} signOut={signOut}
-    initialSection={workspace === "admin" ? (canSetUp ? "" : "overview") : workspace === "family" ? "my-requests"
+    initialSection={workspace === "admin" ? (canSetUp ? "" : invoices ? "care-invoices" : "overview") : workspace === "family" ? "my-requests"
       : account.role === "staff" && !profile ? (view === "earnings" ? "my-pay" : "my-shifts") : "my-nurse-profile"} />;
 }

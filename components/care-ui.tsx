@@ -82,18 +82,19 @@ export function CareSection({ title, children }: { title: string; children: Reac
   return <section className="portal-card care-section"><h2>{title}</h2>{children}</section>;
 }
 
-export function QuoteItems({ items, total }: { items: LineItem[]; total: number }) {
+export function QuoteItems({ items, total, discount = 0 }: { items: LineItem[]; total: number; discount?: number }) {
   return <div className="care-items">
     <div className="table-scroll"><table><thead><tr><th scope="col">Description</th><th scope="col">Quantity</th><th scope="col">Unit fee</th><th scope="col">Amount</th></tr></thead><tbody>
       {items.map((item,index) => <tr key={index}><td>{item.description}</td><td>{item.quantity} × {item.unit}</td><td>{pkr(item.amount_minor)}</td><td>{pkr(item.quantity * item.amount_minor)}</td></tr>)}
     </tbody></table></div>
+    {discount > 0 && <dl className="invoice-totals"><div><dt>Subtotal</dt><dd>{pkr(total + discount)}</dd></div><div><dt>Discount</dt><dd>{pkr(discount)}</dd></div></dl>}
     <p className="care-total"><span>Total</span><strong>{pkr(total)}</strong></p>
   </div>;
 }
 
 export function InvoiceRows({ rows }: { rows: InvoiceSummary[] }) {
   if (!rows.length) return <p className="muted">There are no issued invoices yet.</p>;
-  return <div className="table-scroll"><table><thead><tr><th scope="col">Invoice</th><th scope="col">Billed to</th><th scope="col">Due</th><th scope="col">Total</th><th scope="col">Balance</th><th scope="col">Status</th></tr></thead><tbody>
-    {rows.map(row => <tr key={row.number}><td><a className="text-link" href={`/portal/invoices/${row.number}`}>{invoiceNumber(row.number)}</a></td><td>{row.billed_to}</td><td>{careDate(row.due_date)}</td><td>{pkr(row.total_minor)}</td><td>{row.voided_at ? "—" : pkr(row.total_minor - row.paid_minor)}</td><td><StatusBadge value={invoiceStatus(row)} /></td></tr>)}
+  return <div className="table-scroll"><table><thead><tr><th scope="col">Invoice</th><th scope="col">Billed to</th><th scope="col">Issued</th><th scope="col">Due</th><th scope="col">Total</th><th scope="col">Balance</th><th scope="col">Status</th></tr></thead><tbody>
+    {rows.map(row => <tr key={row.number}><td><a className="text-link" href={`/portal/invoices/${row.number}`}>{invoiceNumber(row.number)}</a><div className="muted">{row.service}</div></td><td>{row.billed_to}</td><td>{careDate(row.invoice_date ?? row.issued_at)}</td><td>{careDate(row.due_date)}</td><td>{pkr(row.total_minor)}</td><td>{row.voided_at ? "—" : pkr(row.total_minor - row.paid_minor)}</td><td><StatusBadge value={invoiceStatus(row)} /></td></tr>)}
   </tbody></table></div>;
 }

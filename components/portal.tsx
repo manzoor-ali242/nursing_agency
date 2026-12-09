@@ -1,6 +1,6 @@
 "use client";
 
-import { CheckCircle2, ChevronDown, CircleAlert, ClipboardList, Copy, LogOut, Menu, Plus, Search, X } from "lucide-react";
+import { CheckCircle2, ChevronDown, CircleAlert, ClipboardList, Copy, Download, LogOut, Menu, Plus, Search, X } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { AgencyIcon } from "@/components/agency-icon";
 import { Brand } from "@/components/brand";
@@ -8,11 +8,11 @@ import { CareInvoicesBoard,ServiceFeesBoard } from "@/components/care-billing";
 import { AttendanceBoard,StaffCareShifts,StaffWorkHistory } from "@/components/care-shifts";
 import { NurseApplicationsPanel } from "@/components/nurse-applications";
 import { NurseProfilePanel } from "@/components/nurse-profile-panel";
-import { modules, requestStatuses, reviewQuestions, reviewStatuses, type AccessGrant, type AccountRow, type AgencyRecord, type RequestRow, type ReviewRow } from "@/lib/agency";
+import { modules, requestStatuses, reviewQuestions, reviewStatuses, type AccessGrant, type AccountRow, type AgencyRecord, type Field, type RequestRow, type ReviewRow } from "@/lib/agency";
 import { readAgency, saveAgency } from "@/lib/agency-client";
 import { portalWorkspaces, type PortalWorkspace } from "@/lib/portal";
-import { pkr, toMinor } from "@/lib/care";
-import { equipmentGuide, legacyEquipmentFields } from "@/lib/equipment";
+import { careDate, pkr, toMinor } from "@/lib/care";
+import { equipmentGuide, legacyEquipmentFields, stockStatus, type InventoryMovement } from "@/lib/equipment";
 
 type Module = (typeof modules)[number];
 type Counts = { requests: number; reviews: number; accounts: number; pendingApplications: number; pendingAttendance: number; records: { id: string; count: number }[] };
@@ -30,8 +30,8 @@ const operational = [
 ];
 const financial = [
   { id: "service-fees", name: "Service fees", icon: "wallet" },
-  { id: "care-invoices", name: "Care invoices", icon: "receipt" },
-  ...modules.slice(8).map(module => module.id === "invoices" ? { ...module, name: "Manual invoice register" } : module),
+  { id: "care-invoices", name: "Client invoices", icon: "receipt" },
+  ...modules.slice(8).map(module => module.id === "invoices" ? { ...module, name: "External invoice register" } : module),
 ];
 const adminStart = [
   { id: "overview", name: "Overview", icon: "dashboard" },
@@ -56,7 +56,7 @@ const descriptions: Record<string, string> = {
   "nurse-applications": "Review applications and grant Staff access.",
   "care-attendance": "Send attendance, review visit invoices and record nurse payments.",
   "service-fees": "Set optional public starting fees. Confirm each booking’s exact charges in its care quote.",
-  "care-invoices": "View client invoices issued from accepted care quotes.",
+  "care-invoices": "Issue client invoices, download PDFs and track collections.",
   "my-invoices": "View issued invoices, payments and balances for your care.",
   "my-shifts": "See which family you’re visiting, where to go and how much time you have worked.",
   "my-pay": "Track your approved pay, recorded payments and visit statements.",
@@ -70,8 +70,9 @@ function dateLabel(value: string) {
 }
 function badge(value: string) {
   const status = value === "client" || value === "staff" || value === "admin" ? value[0].toUpperCase() + value.slice(1) : value;
-  const color = ["Active", "Completed", "Paid", "Reviewed", "Approved", "Resolved", "Reconciled", "Present", "Available", "Admin"].includes(status) ? "green"
-    : ["New", "Pending", "Follow-up", "Late", "On hold", "Onboarding"].includes(status) ? "amber" : "plain";
+  const color = ["Active", "Completed", "Paid", "Reviewed", "Approved", "Resolved", "Reconciled", "Present", "Available", "In stock", "Admin"].includes(status) ? "green"
+    : status === "Out of stock" ? "red"
+    : ["New", "Pending", "Follow-up", "Late", "On hold", "Onboarding", "Low stock"].includes(status) ? "amber" : "plain";
   return <span className={`status status-${color}`}>{status}</span>;
 }
 
@@ -116,11 +117,42 @@ function Dashboard({ counts, choose }: { counts: Counts; choose: (section: strin
   ];
   return <>
     <div className="metric-grid">{cards.map(card => <button className="metric-card" key={card.id} onClick={() => choose(card.id)}><span className="icon-tile"><AgencyIcon name={card.icon} size={20} /></span><span>{card.label}</span><strong>{card.count}</strong></button>)}</div>
-    <div className="portal-card reports"><h2>Records & reports</h2><p>Open a register or download its records as a CSV.</p><ul>{counts.records.map(item => {
+    <div className="portal-card reports"><h2>Business records</h2><p>Download the inventory, invoice items, payments, purchases, payroll, expenses and other agency registers in one ZIP of CSV files.</p>
+      <div className="report-actions">
+        <a className="button button-primary" href="/api/agency/export?module=business-records"><Download size={17} aria-hidden />Download business records</a>
+        <button type="button" className="button button-light" onClick={() => choose("inventory")}>Equipment &amp; inventory</button>
+        <button type="button" className="button button-light" onClick={() => choose("care-invoices")}>Client invoices</button>
+      </div>
+      <ul>{counts.records.map(item => {
       const module = modules.find(entry => entry.id === item.id);
-      return module && <li key={item.id}><button className="text-link inline-button" onClick={() => choose(item.id)}>{module.name}</button><span>{item.count}</span><a className="text-link" href={`/api/agency/export?module=${item.id}`}>CSV<span className="sr-only"> for {module.name}</span></a></li>;
+      return module && <li key={item.id}><button className="text-link inline-button" onClick={() => choose(item.id)}>{module.id === "invoices" ? "External invoice register" : module.name}</button><span>{item.count}</span><a className="text-link" href={`/api/agency/export?module=${item.id}`}>CSV<span className="sr-only"> for {module.name}</span></a></li>;
     })}</ul></div>
   </>;
+}
+
+function InventoryHistory() {
+  const [rows,setRows] = useState<InventoryMovement[]>();
+  const [error,setError] = useState("");
+  useEffect(() => {
+    const request = new AbortController();
+    readAgency<{ rows:InventoryMovement[] }>("inventory-history",request.signal).then(result => setRows(result.rows)).catch(failure => {
+      if (!request.signal.aborted) setError(failure.message);
+    });
+    return () => request.abort();
+  },[]);
+
+  if (error) return <p className="form-error" role="alert">{error}</p>;
+  if (!rows) return <p role="status">Loading stock movements…</p>;
+  return <PageTable columns={["Recorded","Item / SKU","Before","Change","After","Reason / reference"]}
+    rows={rows.map(row => {
+      const change = row.after_quantity - row.before_quantity;
+      return [
+        careDate(row.recorded_at,true),
+        <div key="item"><strong>{row.item_name}</strong><div className="muted">{row.sku}</div></div>,
+        row.before_quantity,change > 0 ? `+${change}` : change,row.after_quantity,
+        <div key="reason">{row.reason}{row.reference && <div className="muted inventory-reference">{row.reference}</div>}</div>,
+      ];
+    })} message="No stock movements have been recorded yet." />;
 }
 
 function ReviewFields() {
@@ -150,6 +182,8 @@ function Editor({ edit, module, admin, close, saved }: { edit: Edit; module?: Mo
   const inventory = edit.type === "record" && module?.id === "inventory";
   const savedDetails = edit.type === "record" ? edit.record?.detail : undefined;
   const defaults = inventory && savedDetails ? legacyEquipmentFields(savedDetails) : savedDetails;
+  const [quantity,setQuantity] = useState(defaults?.quantity ?? "0");
+  const [offer,setOffer] = useState(defaults?.offer ?? "Rent or buy");
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
@@ -191,6 +225,27 @@ function Editor({ edit, module, admin, close, saved }: { edit: Edit; module?: Mo
     }
   }
 
+  function renderField(field: Field) {
+    const whole = field.key === "quantity" || field.key === "reorderLevel";
+    return <label className={field.type === "textarea" ? "full" : undefined} key={field.key}>{field.label}
+      {field.options ? <select name={field.key} required={!field.optional}
+        defaultValue={defaults?.[field.key] || (field.key === "visibility" ? "Private" : field.key === "offer" ? "Rent or buy" : "")}
+        onChange={field.key === "offer" ? event => setOffer(event.target.value) : undefined}>
+        {field.key !== "visibility" && field.key !== "offer" && <option value="">Select an option</option>}
+        {field.options.map(option => <option key={option}>{option}</option>)}
+      </select> : field.type === "textarea" ? <textarea name={field.key} maxLength={2500} required={!field.optional} defaultValue={defaults?.[field.key]} />
+        : <input name={field.key} type={field.type ?? "text"} maxLength={180} required={!field.optional}
+          min={field.type === "number" ? 0 : undefined} max={inventory && whole ? 1000000 : undefined}
+          step={field.type === "number" ? (whole ? 1 : ".01") : undefined}
+          defaultValue={field.key === "quantity" && inventory ? quantity : defaults?.[field.key]}
+          onChange={field.key === "quantity" && inventory ? event => setQuantity(event.target.value) : undefined} />}
+    </label>;
+  }
+
+  function inventoryFields(keys: string[]) {
+    return keys.map(key => module?.fields.find(field => field.key === key)).filter((field): field is Field => Boolean(field)).map(renderField);
+  }
+
   return <dialog className="editor" ref={dialog} aria-labelledby="editor-title" onCancel={event => { event.preventDefault(); if (!pending) close(); }}>
     <div className="editor-head"><h2 id="editor-title">{heading}</h2><button type="button" className="button button-light icon-button" aria-label="Close" disabled={pending} onClick={close}><X size={19} aria-hidden /></button></div>
     <form className="editor-form" onSubmit={submit}>
@@ -225,12 +280,28 @@ function Editor({ edit, module, admin, close, saved }: { edit: Edit; module?: Mo
         }}>
           <option value="">Custom equipment</option>{equipmentGuide.map(template => <option key={template.key} value={template.key}>{template.name}</option>)}
         </select></label>}
-        <div className="fields-grid">{module.fields.map(field => <label className={field.type === "textarea" ? "full" : undefined} key={field.key}>{field.label}
-          {field.options ? <select name={field.key} required={!field.optional} defaultValue={defaults?.[field.key] || (field.key === "visibility" ? "Private" : field.key === "offer" ? "Rent or buy" : "")}>
-            {field.key !== "visibility" && field.key !== "offer" && <option value="">Select an option</option>}
-            {field.options.map(option => <option key={option}>{option}</option>)}
-          </select> : field.type === "textarea" ? <textarea name={field.key} maxLength={2500} required={!field.optional} defaultValue={defaults?.[field.key]} /> : <input name={field.key} type={field.type ?? "text"} maxLength={180} required={!field.optional} min={field.type === "number" ? 0 : undefined} step={field.type === "number" ? (field.key === "quantity" ? 1 : ".01") : undefined} defaultValue={defaults?.[field.key]} />}
-        </label>)}</div>
+        {inventory ? <>
+          <fieldset className="register-fieldset"><legend>Item and stock</legend>
+            <div className="fields-grid">{inventoryFields(["name","sku","category","model","location","supplier","quantity","reorderLevel"])}
+              {edit.record && Number(quantity) !== Number(defaults?.quantity) && <>
+                <label>Stock change reason<input name="stockReason" maxLength={180} required placeholder="e.g. Supplier delivery or stock count" /></label>
+                <label>Stock reference (optional)<input name="stockReference" maxLength={120} placeholder="e.g. Purchase or invoice number" /></label>
+              </>}
+            </div>
+          </fieldset>
+          <fieldset className="register-fieldset"><legend>Pricing in PKR</legend>
+            <div className="fields-grid">
+              {inventoryFields(["costPrice","offer"])}
+              <div hidden={offer === "Rent only"}>{inventoryFields(["salePrice"])}</div>
+              <div hidden={offer === "Buy only"}>{inventoryFields(["rentalPrice"])}</div>
+              <div hidden={offer === "Buy only"}>{inventoryFields(["rentalUnit"])}</div>
+            </div>
+            <p className="muted">Leave a public rate blank to show “Ask for price”. Enter the billing period for a rental rate.</p>
+          </fieldset>
+          <fieldset className="register-fieldset"><legend>Catalogue and notes</legend>
+            <div className="fields-grid">{inventoryFields(["visibility","publicNotes","notes"])}</div>
+          </fieldset>
+        </> : <div className="fields-grid">{module.fields.map(renderField)}</div>}
         <label>Status<select name="status" defaultValue={edit.record?.status ?? module.statuses[0]}>{module.statuses.map(status => <option key={status}>{status}</option>)}</select></label>
       </>}
       {error && <p className="form-error" role="alert">{error}</p>}
@@ -260,7 +331,9 @@ export function Portal({ signOut, workspace, account, canSetUp, initialSection }
   const [search, setSearch] = useState("");
   const [edit, setEdit] = useState<Edit>();
   const [navigation, setNavigation] = useState(false);
-  const [finance, setFinance] = useState(false);
+  const [finance, setFinance] = useState(initialSection === "care-invoices");
+  const [stockFilter,setStockFilter] = useState("");
+  const [showStockHistory,setShowStockHistory] = useState(false);
 
   useEffect(() => {
     if (!section || dedicatedSections.has(section)) return;
@@ -276,8 +349,11 @@ export function Portal({ signOut, workspace, account, canSetUp, initialSection }
 
   function choose(next: string) {
     setNavigation(false);
+    if (financial.some(item => item.id === next)) setFinance(true);
     if (next === section) return;
     setSearch("");
+    setStockFilter("");
+    setShowStockHistory(false);
     setNotice("");
     setError("");
     setLoading(true);
@@ -309,7 +385,21 @@ export function Portal({ signOut, workspace, account, canSetUp, initialSection }
   const admin = account.role === "admin" && workspace === "admin";
   const module = modules.find(item => item.id === section);
   const title = [...adminStart, ...operational, ...financial, ...adminEnd, ...clientMenu, ...staffMenu, nurseProfileNav].find(item => item.id === section)?.name ?? "Administrator setup";
-  const filtered = rows.filter(row => JSON.stringify(row).toLowerCase().includes(search.toLowerCase().trim()));
+  const inventoryRows = section === "inventory" ? rows.filter((row): row is AgencyRecord => "detail" in row) : [];
+  const inventoryStats = inventoryRows.reduce((stats,row) => {
+    const stock = stockStatus(row.detail,row.status);
+    if (row.status === "Available") stats.available += Number(row.detail.quantity) || 0;
+    if (stock === "Low stock" || stock === "Out of stock") stats.reorder += 1;
+    if (row.detail.visibility === "Published" && row.status === "Available" && Number(row.detail.quantity) > 0) stats.listed += 1;
+    return stats;
+  },{ available:0,reorder:0,listed:0 });
+  const searchTerm = search.toLowerCase().trim();
+  const filtered = section === "inventory"
+    ? inventoryRows.filter(row => (!stockFilter || stockStatus(row.detail,row.status) === stockFilter) &&
+      [row.detail.name,row.detail.sku,row.detail.location,row.detail.supplier,row.detail.model,row.detail.category]
+        .some(value => value?.toLowerCase().includes(searchTerm)))
+      .sort((left,right) => left.detail.name.localeCompare(right.detail.name))
+    : rows.filter(row => JSON.stringify(row).toLowerCase().includes(searchTerm));
   const roleLabel = portalWorkspaces[workspace].title;
 
   function table() {
@@ -340,17 +430,20 @@ export function Portal({ signOut, workspace, account, canSetUp, initialSection }
     }
     if (!module) return null;
     if (module.id === "inventory") {
-      return <PageTable columns={["Equipment","SKU","Units in stock","Sale price","Rental price","Visibility","Status","Details"]}
+      return <PageTable columns={["Equipment","SKU","Units in stock","Purchase cost","Sale price","Rental price","Catalogue","Stock status","Details"]}
         rows={(filtered as AgencyRecord[]).map(record => {
           const item = legacyEquipmentFields(record.detail);
+          const cost = item.costPrice ? toMinor(item.costPrice) : null;
           const sale = item.offer !== "Rent only" && item.salePrice ? toMinor(item.salePrice) : null;
           const rent = item.offer !== "Buy only" && item.rentalPrice ? toMinor(item.rentalPrice) : null;
           return [
             <div key="equipment"><strong>{item.name}</strong>{(item.category || item.model) && <p className="muted">{[item.category,item.model].filter(Boolean).join(" · ")}</p>}</div>,
-            item.sku,item.quantity,sale === null ? "—" : pkr(sale),rent === null ? "—" : `${pkr(rent)} / ${item.rentalUnit.toLowerCase()}`,
-            item.visibility || "Private",badge(record.status),open("Edit",{ type:"record",record }),
+            item.sku,<div key="stock"><strong>{item.quantity}</strong><div className="muted">{item.location}</div></div>,
+            cost === null ? "—" : pkr(cost),sale === null ? "—" : pkr(sale),
+            rent === null ? "—" : [pkr(rent),item.rentalUnit?.toLowerCase()].filter(Boolean).join(" / "),
+            item.visibility || "Private",badge(stockStatus(item,record.status)),open("Edit",{ type:"record",record }),
           ];
-        })} message={search ? "No equipment matches your search." : "Add your first item to start tracking stock and prices."} />;
+        })} message={search || stockFilter ? "No equipment matches the selected filters." : "Add your first item to start tracking stock and prices."} />;
     }
     const visibleFields = module.fields.filter(field => field.type !== "textarea").slice(0, 4);
     return <PageTable columns={[...visibleFields.map(field => field.label), "Status", "Details"]} rows={(filtered as AgencyRecord[]).map(row => [
@@ -381,9 +474,11 @@ export function Portal({ signOut, workspace, account, canSetUp, initialSection }
         <div className="portal-heading"><div><p className="eyebrow">{roleLabel.toUpperCase()}</p><h1>{title}</h1>
           <p>{section === "assignments" ? "View previous roster entries. Open a care request to assign a nurse with a family, address and payable visit." : module?.description ?? descriptions[section]}</p>
         </div><div className="portal-actions">
-          {module && <><a className="button button-light" href={`/api/agency/export?module=${module.id}`}>Export CSV</a>{module.id !== "assignments" && <button className="button button-primary" onClick={() => setEdit({ type: "record" })}><Plus size={17} aria-hidden /> Add {module.item}</button>}</>}
+          {module && <><a className="button button-light" href={`/api/agency/export?module=${module.id}`}>
+            <Download size={17} aria-hidden />{module.id === "inventory" ? "Inventory CSV" : "Export CSV"}</a>
+            {module.id !== "assignments" && <button className="button button-primary" onClick={() => setEdit({ type: "record" })}>
+              <Plus size={17} aria-hidden />{module.id === "invoices" ? "Log external invoice" : `Add ${module.item}`}</button>}</>}
           {section === "assignments" && <button className="button button-primary" onClick={() => choose("requests")}>Assign from a care request</button>}
-          {section === "inventory" && <><a className="button button-light" href="/equipment">View public catalogue</a><button className="button button-light" onClick={() => { choose("requests"); setSearch("Medical Equipment"); }}>View equipment requests</button></>}
           {section === "attendance" && <button className="button button-light" onClick={() => choose("care-attendance")}>Open care attendance</button>}
           {section === "nurse-applications" && admin && <CopyFormLink key={section} path="/portal/nurse?view=profile" label="Copy nurse application link" />}
           {section === "requests" && admin && <CopyFormLink key={section} path="/request-care" label="Copy family intake link" />}
@@ -401,14 +496,46 @@ export function Portal({ signOut, workspace, account, canSetUp, initialSection }
         : section === "nurse-applications" && admin ? <NurseApplicationsPanel />
         : section === "care-attendance" && admin ? <AttendanceBoard />
         : section === "service-fees" && admin ? <ServiceFeesBoard />
-        : (section === "care-invoices" && admin) || (section === "my-invoices" && account?.role === "client") ? <CareInvoicesBoard key={section} />
+        : (section === "care-invoices" && admin) || (section === "my-invoices" && account?.role === "client") ? <CareInvoicesBoard key={section} admin={admin} />
         : section === "my-pay" && account.role === "staff" ? <StaffCareShifts key={section} earnings />
         : section === "my-shifts" && account.role === "staff" ? <div className="care-stack"><StaffCareShifts key={section} />
           {!loading && rows.length > 0 && <section className="portal-card care-section"><h2>Other assigned shifts</h2>{table()}</section>}
         </div>
-        : loading ? <p className="loading" role="status">Loading care portal…</p> : !error && (section === "overview" && counts ? <Dashboard counts={counts} choose={choose} /> : section && <div className="portal-card">
-          <div className="table-tools"><label className="search-input"><span className="sr-only">Search {title}</span><Search size={17} aria-hidden /><input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search records" /></label><span>{filtered.length} {filtered.length === 1 ? "record" : "records"}</span></div>
-          {table()}
+        : loading ? <p className="loading" role="status">Loading care portal…</p> : !error && (section === "overview" && counts ? <Dashboard counts={counts} choose={choose} /> : section && <div className="care-stack">
+          {section === "inventory" && <>
+            <dl className="portal-card inventory-summary">
+              <div><dt>Inventory items</dt><dd>{inventoryRows.length}</dd></div>
+              <div><dt>Units available</dt><dd>{inventoryStats.available}</dd></div>
+              <div><dt>Low or out of stock</dt><dd>{inventoryStats.reorder}</dd></div>
+              <div><dt>Listed in catalogue</dt><dd>{inventoryStats.listed}</dd></div>
+            </dl>
+            <div className="report-actions">
+              <a className="button button-light" href="/api/agency/export?module=published-price-list"><Download size={17} aria-hidden />Published price list CSV</a>
+              <a className="button button-light" href="/equipment">View public catalogue</a>
+              <button className="button button-light" onClick={() => { choose("requests"); setSearch("Medical Equipment"); }}>Equipment requests</button>
+            </div>
+          </>}
+          <div className="portal-card">
+            <div className="table-tools">
+              <label className="search-input"><span className="sr-only">Search {title}</span><Search size={17} aria-hidden /><input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder={section === "inventory" ? "Find item, SKU or supplier" : "Search records"} /></label>
+              {section === "inventory" && <label className="inventory-filter"><span className="sr-only">Stock status</span><select value={stockFilter} onChange={event => setStockFilter(event.target.value)}>
+                <option value="">All stock statuses</option>
+                {["In stock","Low stock","Out of stock","Issued","Maintenance","Retired"].map(status => <option key={status}>{status}</option>)}
+              </select></label>}
+              <span>{filtered.length} {filtered.length === 1 ? "record" : "records"}</span>
+            </div>
+            {table()}
+          </div>
+          {section === "inventory" && <section className="portal-card care-section">
+            <div className="record-heading">
+              <h2>Stock history</h2>
+              <a className="button button-light" href="/api/agency/export?module=stock-history"><Download size={17} aria-hidden />Stock history CSV</a>
+            </div>
+            <details className="care-edit" onToggle={event => setShowStockHistory(event.currentTarget.open)}>
+              <summary>View recent stock movements</summary>
+              {showStockHistory && <InventoryHistory key={revision} />}
+            </details>
+          </section>}
         </div>)}
       </main>
     </div>

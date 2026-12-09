@@ -17,6 +17,7 @@ node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0005_portal_workflows.sql
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0006_role_portals.sql
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0007_equipment_requests.sql
+node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0008_business_records.sql
 npm run dev
 ```
 
@@ -74,6 +75,13 @@ Clients can see care requests they submitted while signed in and their own revie
 2. In **Admin portal → Equipment & inventory**, add or edit a record. Choose **Published** to show available stock in the catalogue. Leave a price blank to display **Ask for price**. The guide covers common equipment on enquiry. A guide entry does not add units to agency stock.
 3. Open **View equipment requests** from the inventory register. The care plan shows the requested items and their estimates at the time of submission. The quote starts with those items. Confirm current rates and enter any delivery, setup, deposit or pickup costs as agreed quote lines.
 4. After the quote is accepted, use **Record equipment delivered** to select the actual stock item and confirm quantity. Stock is reduced when the delivery is recorded. A checked rental return adds those units back once. Sales use the delivery step and have no rental return action.
+
+## Inventory downloads and business billing
+
+- Under **Equipment & inventory**, choose **Add inventory item**, select a template or create a custom item, and enter its unique SKU, opening stock, storage location and PKR prices. The purchase cost, supplier and low-stock threshold are optional. To adjust stock, edit the quantity and give a reason. **Stock history** also records equipment deliveries and rental returns made through a care plan.
+- **Inventory CSV** downloads the full admin register. **Published price list CSV** contains in-stock published items and customer-facing prices. **Stock history CSV** contains recorded changes from the business records update onward.
+- Under **Finance → Client invoices**, use **New invoice** to enter billing details, add equipment or custom charges, set the dates, and apply an optional discount. Issuing assigns a permanent invoice number. For accepted care quotes, use **Fill and issue client invoice** in the care plan. Open either invoice to download its full PDF, record payments, or make corrections through the payment reversal and invoice void actions.
+- Use **Overview → Business records → Download business records** for a ZIP of CSV registers. It includes inventory, stock history, issued invoices, invoice items, payments, existing external invoice entries, purchases, expenses, payroll, and approved nurse pay.
 
 Karachi providers list both purchase and rental, with different billing periods and inclusions. On 6 December 2026, Care Gas Services listed a manual bed at PKR 12,000 per month, while Sehet.pk listed a manual bed package at PKR 18,000 per month. The different listings illustrate why the catalogue uses the agency’s own prices and confirms terms in the quote. [Care Gas Services monthly rentals](https://oxygenpakistan.com/product-category/medical-equipment-monthly-rental/) · [Sehet.pk rental and sale](https://sehet.pk/services/medical-equipments/medical-equipment-rent-sale)
 

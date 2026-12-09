@@ -10,7 +10,7 @@ const shiftPayFields = `${publicShiftFields},s.pay_minor,s.attendance_status,s.c
   s.attendance_method,s.staff_note,s.review_note,s.paid_at,s.pay_reference,s.booking_phase,s.nurse_rate_minor,
   s.nurse_invoice_at,s.nurse_invoice_reference,s.visit_summary`;
 const privateShiftFields = `${shiftPayFields},s.instructions,s.visit_address`;
-const invoiceFields = `i.number,i.request_id,i.billed_to,r.service,i.total_minor,i.issued_at,i.due_date,i.voided_at,
+export const invoiceFields = `i.number,i.request_id,i.billed_to,r.service,i.total_minor,i.issued_at,i.invoice_date,i.due_date,i.voided_at,r.billing_only,
   COALESCE((SELECT SUM(p.amount_minor) FROM care_payments p WHERE p.invoice_number=i.number AND p.reversed_at IS NULL),0) AS paid_minor`;
 
 type WithItems<T> = Omit<T, "items"> & { items: string };
@@ -31,7 +31,7 @@ export async function carePlanFor(account: AccountRow, id: string): Promise<Care
   const request = await db.prepare(`
     SELECT r.id,r.service,r.timing,r.area,r.status,r.name,r.phone,r.account_id,a.email AS account_email,
       r.city,r.patient_name,r.relationship,r.care_address,r.care_needs,r.care_landmark
-    FROM care_requests r LEFT JOIN accounts a ON a.id=r.account_id WHERE r.id=?1 AND (?2=1 OR r.account_id=?3)
+    FROM care_requests r LEFT JOIN accounts a ON a.id=r.account_id WHERE r.id=?1 AND r.billing_only=0 AND (?2=1 OR r.account_id=?3)
   `).bind(id, admin ? 1 : 0, account.id).first<Request>();
   if (!request) return null;
   const [quote, invoices] = await Promise.all([
@@ -117,16 +117,17 @@ export async function attendanceRows() {
 export async function careInvoices(account: AccountRow) {
   return all<InvoiceSummary>(`
     SELECT ${invoiceFields} FROM care_invoices i JOIN care_requests r ON r.id=i.request_id
-    WHERE ?1=1 OR r.account_id=?2 ORDER BY i.number DESC
+    WHERE ?1=1 OR (r.account_id=?2 AND r.billing_only=0) ORDER BY i.number DESC
   `, account.role === "admin" ? 1 : 0, account.id);
 }
 
 export async function careInvoiceFor(account: AccountRow, number: number): Promise<Invoice | null> {
   if (account.role === "staff") return null;
   const record = await db.prepare(`
-    SELECT ${invoiceFields},i.billing_area,i.items,i.note,i.void_reason,i.visit_details AS visit
+    SELECT ${invoiceFields},i.billing_area,i.billing_address,i.billing_phone,i.billing_email,i.billing_reference,
+      i.discount_minor,i.items,i.note,i.void_reason,i.visit_details AS visit
     FROM care_invoices i JOIN care_requests r ON r.id=i.request_id
-    WHERE i.number=?1 AND (?2=1 OR r.account_id=?3)
+    WHERE i.number=?1 AND (?2=1 OR (r.account_id=?3 AND r.billing_only=0))
   `).bind(number, account.role === "admin" ? 1 : 0, account.id).first<WithItems<Omit<Invoice,"payments"|"visit">> & {visit:string|null}>();
   if (!record) return null;
   const payments = await all<Payment>(`

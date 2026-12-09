@@ -4,7 +4,7 @@ import { useRef,useState,type FormEvent } from "react";
 import { Brand } from "@/components/brand";
 import { AdminShift,ShiftTimes } from "@/components/care-shifts";
 import { CareSection,Feedback,formValues,InvoiceRows,QuoteItems,StatusBadge,useCareAction,useCareResource,type CareActions } from "@/components/care-ui";
-import { amountInput,careDate,careLocation,pkr,toMinor,visitAmount,visitLength,type AdminCarePlan,type CarePlan,type Quote } from "@/lib/care";
+import { amountInput,careDate,careLocation,karachiInput,pkr,toMinor,visitAmount,visitLength,type AdminCarePlan,type CarePlan,type Quote } from "@/lib/care";
 import { maxEquipmentQuantity,type AdminEquipmentRequestLine } from "@/lib/equipment";
 
 type Plan = CarePlan | AdminCarePlan;
@@ -303,10 +303,20 @@ export function CarePlanWorkspace({ initial }: { initial:Plan }) {
       <CareSection title="Invoices">
         <InvoiceRows rows={plan.invoices} />
         {plan.role === "admin" && plan.quote?.visit && plan.quote.status === "Shared" && <p className="muted">Issue the client invoice after the visit quote is accepted.</p>}
-        {plan.role === "admin" && hasAddress && plan.quote?.status === "Accepted" && !plan.invoices.some(invoice => !invoice.voided_at) && <form className="care-inline-form" onSubmit={event => void actions.perform("issue-invoice",{ ...formValues(event),id:plan.request.id,revision:plan.quote?.revision },"Invoice issued from the accepted quote.")}>
-          <label>Payment due date<input type="date" name="dueDate" required /></label>
-          <button className="button button-primary" disabled={actions.busy}>Issue client invoice</button>
-        </form>}
+        {plan.role === "admin" && hasAddress && plan.quote?.status === "Accepted" && !plan.invoices.some(invoice => !invoice.voided_at) &&
+          <details className="care-edit" key={plan.quote.revision}><summary>Fill and issue client invoice</summary>
+            <form className="care-form" onSubmit={event => void actions.perform("issue-invoice",{ ...formValues(event),id:plan.request.id,revision:plan.quote?.revision },"Invoice issued. Open its invoice number to download the PDF.")}>
+              <p>Invoice charges come from the accepted quote. Confirm the billing details before issuing.</p>
+              <div className="fields-grid">
+                <label>Bill to<input name="billedTo" defaultValue={plan.request.name} maxLength={180} required /></label>
+                <label>Payment due date<input type="date" name="dueDate" min={karachiInput(new Date().toISOString()).slice(0,10)} required /></label>
+                <label className="full">Billing address<textarea name="billingAddress" defaultValue={careLocation(plan.request.care_address,plan.request.area,plan.request.city)} maxLength={420} required /></label>
+                <label className="full">Customer reference (optional)<input name="billingReference" maxLength={120} /></label>
+                <label className="full">Invoice notes or payment instructions (optional)<textarea name="invoiceNote" defaultValue={plan.quote.note} maxLength={1400} /></label>
+              </div>
+              <button className="button button-primary" disabled={actions.busy}>Issue client invoice</button>
+            </form>
+          </details>}
       </CareSection>
     </main>
   </div>;

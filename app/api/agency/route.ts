@@ -3,7 +3,7 @@ import { agencyCounts, accountFor, all, db, equipmentListings, hasOwner, nurseAp
 import { modules, patientRelationships, requestStatuses, reviewQuestions, reviewStatuses, services, timingOptions, type AccessGrant, type AccountRow, type Field, type RequestRow } from "@/lib/agency";
 import { toMinor } from "@/lib/care";
 import { nurseShifts } from "@/lib/care-server";
-import { equipmentChoices,equipmentGuide,equipmentModes,equipmentRate,legacyEquipmentFields,maxEquipmentQuantity,maxEquipmentSelections,maxRentalPeriods,type EquipmentMode } from "@/lib/equipment";
+import { equipmentChoices,equipmentGuide,equipmentModes,equipmentRate,legacyEquipmentFields,maxEquipmentQuantity,maxEquipmentSelections,maxRentalPeriods,type EquipmentMode,type InventoryMovement } from "@/lib/equipment";
 import { NurseDocumentError, saveNurseApplication } from "@/lib/nurse-documents-server";
 
 export const dynamic = "force-dynamic";
@@ -93,7 +93,7 @@ export async function GET(request: Request) {
     if (section === "my-requests" && account.role === "client") {
       return json({ rows: await all<RequestRow>(`
         SELECT r.id,r.name,r.phone,r.area,r.city,r.patient_name,r.service,r.timing,r.status,r.created_at,q.status AS quote_status
-        FROM care_requests r LEFT JOIN care_quotes q ON q.request_id=r.id WHERE r.account_id=? ORDER BY r.created_at DESC
+        FROM care_requests r LEFT JOIN care_quotes q ON q.request_id=r.id WHERE r.account_id=? AND r.billing_only=0 ORDER BY r.created_at DESC
       `, account.id) });
     }
     if (section === "my-reviews" && account.role === "client") return json({ rows: await reviewsFor(account.id) });
@@ -112,7 +112,10 @@ export async function GET(request: Request) {
     requireAdmin(account);
     if (section === "nurse-applications") return json(await nurseApplicationList(params));
     if (section === "overview") return json({ counts: await agencyCounts() });
-    if (section === "requests") return json({ rows: await all<RequestRow>("SELECT id,name,phone,area,city,patient_name,service,timing,status,internal_note,created_at FROM care_requests ORDER BY created_at DESC") });
+    if (section === "requests") return json({ rows: await all<RequestRow>("SELECT id,name,phone,area,city,patient_name,service,timing,status,internal_note,created_at FROM care_requests WHERE billing_only=0 ORDER BY created_at DESC") });
+    if (section === "inventory-history") return json({
+      rows: await all<InventoryMovement>("SELECT * FROM inventory_movements ORDER BY number DESC LIMIT 100"),
+    });
     if (section === "reviews") return json({ rows: await reviewsFor() });
     if (section === "users") {
       const [rows, grants] = await Promise.all([
@@ -176,7 +179,7 @@ async function requestCare(body: Input, account: AccountRow | null) {
   const insert = db.prepare(`
     INSERT INTO care_requests(id,account_id,name,phone,area,service,timing,city,patient_name,relationship,care_address,care_needs,care_landmark)
     SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE (
-      SELECT COUNT(*) FROM care_requests WHERE (phone=? OR account_id=?) AND created_at>=datetime('now','-1 hour')
+      SELECT COUNT(*) FROM care_requests WHERE billing_only=0 AND (phone=? OR account_id=?) AND created_at>=datetime('now','-1 hour')
     )<5
   `).bind(id, owner, name, phone, area, service, timing, city, patient, relationship, address, needs, landmark, phone, owner);
   const [result] = await db.batch([insert,...equipment.map(item => db.prepare(`
@@ -273,7 +276,8 @@ async function saveAdmin(body: Input) {
     const status = choice(body, "status", "status", action === "request-status" ? requestStatuses : reviewStatuses);
     const note = field(body, "note", "internal note", 2500, true);
     const table = action === "request-status" ? "care_requests" : "client_reviews";
-    const result = await db.prepare(`UPDATE ${table} SET status=?,internal_note=? WHERE id=?`).bind(status, note, id).run();
+    const careFilter = action === "request-status" ? " AND billing_only=0" : "";
+    const result = await db.prepare(`UPDATE ${table} SET status=?,internal_note=? WHERE id=?${careFilter}`).bind(status, note, id).run();
     if (!result.meta.changes) throw new Invalid("Record not found.", 404);
     return json({ ok: true });
   }
@@ -296,7 +300,9 @@ async function saveAdmin(body: Input) {
   if (module.id === "leave" && detail.from > detail.to) throw new Invalid("The leave end date must be on or after the start date.");
   if (module.id === "payroll" && Number(detail.deductions) > Number(detail.gross)) throw new Invalid("Deductions cannot exceed gross pay.");
   if (module.id === "inventory") {
-    integer(detail,"quantity","whole-number stock quantity",0,1000000);
+    detail.quantity = String(integer(detail,"quantity","whole-number stock quantity",0,1000000));
+    if (detail.reorderLevel) detail.reorderLevel = String(integer(detail,"reorderLevel","low-stock threshold",0,1000000));
+    if (detail.costPrice && toMinor(detail.costPrice) === null) throw new Invalid("Enter a valid PKR purchase cost.");
     detail.offer ||= "Rent or buy";
     if (detail.offer === "Rent only") detail.salePrice = "";
     if (detail.offer === "Buy only") { detail.rentalPrice = ""; detail.rentalUnit = ""; }
@@ -305,25 +311,55 @@ async function saveAdmin(body: Input) {
     const template = field(input,"template","equipment template",80,true);
     if (template && !equipmentGuide.some(item => item.key === template)) throw new Invalid("Choose a valid equipment template.");
     detail.template = template;
+    return saveInventory(id,body,input,detail,status);
   }
   if (module.id === "staff" && detail.startDate && detail.endDate && detail.endDate < detail.startDate) {
     throw new Invalid("The agency end date must be on or after the start date.");
   }
   const staffEmail = module.id === "assignments" ? detail.staffEmail : "";
-  if (id && module.id === "inventory") {
-    const revision = integer(body,"revision","inventory revision",1,Number.MAX_SAFE_INTEGER);
-    const result = await db.prepare(`
-      UPDATE agency_records SET status=?,detail=?,updated_at=CURRENT_TIMESTAMP,revision=revision+1
-      WHERE id=? AND module='inventory' AND revision=?
-    `).bind(status,JSON.stringify(detail),id,revision).run();
-    if (!result.meta.changes) throw new Invalid("This inventory item changed. Close the editor and open the latest record before saving.",409);
-  } else if (id) {
+  if (id) {
     const result = await db.prepare("UPDATE agency_records SET status=?,detail=?,staff_email=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND module=?").bind(status, JSON.stringify(detail), staffEmail, id, module.id).run();
     if (!result.meta.changes) throw new Invalid("Record not found.", 404);
   } else {
     await db.prepare("INSERT INTO agency_records(id,module,status,detail,staff_email) VALUES(?,?,?,?,?)").bind(crypto.randomUUID(), module.id, status, JSON.stringify(detail), staffEmail).run();
   }
   return json({ ok: true }, id ? 200 : 201);
+}
+
+async function saveInventory(id: string, body: Input, input: Input, detail: Record<string,string>, status: string) {
+  const duplicate = `EXISTS(SELECT 1 FROM agency_records
+    WHERE module='inventory' AND json_extract(detail,'$.sku') COLLATE NOCASE=?1 AND id<>?2)`;
+  const skuConflict = "This SKU is already in the inventory. Choose a unique SKU or edit the existing item.";
+  if (!id) {
+    const result = await db.prepare(`
+      INSERT INTO agency_records(id,module,status,detail)
+      SELECT ?2,'inventory',?3,?4 WHERE NOT ${duplicate}
+    `).bind(detail.sku,crypto.randomUUID(),status,JSON.stringify(detail)).run();
+    if (!result.meta.changes) throw new Invalid(skuConflict,409);
+    return json({ ok:true },201);
+  }
+
+  const revision = integer(body,"revision","inventory revision",1,Number.MAX_SAFE_INTEGER);
+  const current = await db.prepare(`
+    SELECT CAST(json_extract(detail,'$.quantity') AS INTEGER) AS quantity FROM agency_records
+    WHERE id=? AND module='inventory' AND revision=?
+  `).bind(id,revision).first<{ quantity: number }>();
+  const stale = "This inventory item changed. Close the editor and open the latest record before saving.";
+  if (!current) throw new Invalid(stale,409);
+  if (Number(detail.quantity) !== current.quantity) {
+    detail.stockReason = field(input,"stockReason","stock change reason",180);
+    detail.stockReference = field(input,"stockReference","stock change reference",120,true);
+  }
+  const result = await db.prepare(`
+    UPDATE agency_records SET status=?3,detail=?4,updated_at=CURRENT_TIMESTAMP,revision=revision+1
+    WHERE id=?2 AND module='inventory' AND revision=?5 AND
+      (json_extract(agency_records.detail,'$.sku') COLLATE NOCASE=?1 OR NOT ${duplicate})
+  `).bind(detail.sku,id,status,JSON.stringify(detail),revision).run();
+  if (!result.meta.changes) {
+    const conflict = await db.prepare(`SELECT ${duplicate} AS duplicate`).bind(detail.sku,id).first<number>("duplicate");
+    throw new Invalid(conflict ? skuConflict : stale,409);
+  }
+  return json({ ok:true });
 }
 
 export async function POST(request: Request) {

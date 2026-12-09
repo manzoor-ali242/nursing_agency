@@ -1,15 +1,15 @@
 "use client";
 
 import { useRef,useState } from "react";
-import { Printer } from "lucide-react";
+import { Download, Plus, Printer } from "lucide-react";
 import { Brand } from "@/components/brand";
 import { ShiftTimes } from "@/components/care-shifts";
 import { CareSection,Feedback,formValues,InvoiceRows,QuoteItems,StatusBadge,useCareAction,useCareResource } from "@/components/care-ui";
 import { services } from "@/lib/agency";
-import { amountInput,careDate,invoiceNumber,invoiceStatus,karachiInput,paymentMethods,pkr,rateUnits,visitLength,type CareRate,type Invoice,type InvoiceSummary } from "@/lib/care";
+import { amountInput,careDate,invoiceIssuer,invoiceNumber,invoiceStatus,karachiInput,paymentMethods,pkr,rateUnits,visitLength,type CareRate,type Invoice,type InvoiceSummary } from "@/lib/care";
 
-export function PrintCareDocument() {
-  return <button className="button button-primary" type="button" onClick={() => window.print()}><Printer size={17} aria-hidden />Print / Save PDF</button>;
+export function PrintCareDocument({ secondary = false }: { secondary?: boolean }) {
+  return <button className={`button ${secondary ? "button-light" : "button-primary"}`} type="button" onClick={() => window.print()}><Printer size={17} aria-hidden />Print / Save PDF</button>;
 }
 
 export function ServiceFeesBoard() {
@@ -36,21 +36,34 @@ export function ServiceFeesBoard() {
   </div>;
 }
 
-export function CareInvoicesBoard() {
+export function CareInvoicesBoard({ admin }: { admin: boolean }) {
   const { data,error } = useCareResource<{ rows:InvoiceSummary[] }>("invoices");
   const [search,setSearch] = useState("");
+  const [status,setStatus] = useState("");
   const term = search.trim().toLowerCase();
-  const rows = data?.rows.filter(row => !term || `${invoiceNumber(row.number)} ${row.billed_to} ${row.service} ${invoiceStatus(row)}`.toLowerCase().includes(term));
+  const rows = data?.rows.filter(row => (!status || invoiceStatus(row) === status)
+    && `${invoiceNumber(row.number)} ${row.billed_to} ${row.service}`.toLowerCase().includes(term));
   const totals = rows?.reduce((totals,row) => {
     if (!row.voided_at) { totals.invoiced += row.total_minor; totals.paid += row.paid_minor; }
     return totals;
   },{ invoiced:0,paid:0 });
-  return <CareSection title="Issued invoices">
+  return <CareSection title="Invoice register">
+    {admin && <div className="report-actions">
+      <a className="button button-primary" href="/portal/invoices/new"><Plus size={17} aria-hidden />New invoice</a>
+      <a className="button button-light" href="/api/agency/export?module=issued-invoices"><Download size={17} aria-hidden />Invoice register CSV</a>
+      <a className="text-link" href="/api/agency/export?module=invoice-items">Invoice items CSV</a>
+      <a className="text-link" href="/api/agency/export?module=invoice-payments">Invoice payments CSV</a>
+    </div>}
     {totals && <dl className="record-details care-income"><div><dt>Invoiced</dt><dd>{pkr(totals.invoiced)}</dd></div><div><dt>Payments recorded</dt><dd>{pkr(totals.paid)}</dd></div><div><dt>Balance due</dt><dd>{pkr(totals.invoiced - totals.paid)}</dd></div></dl>}
-    <label className="care-filter">Find an invoice<input type="search" placeholder="Invoice number, client or status" value={search} onChange={event => setSearch(event.target.value)} /></label>
+    <div className="fields-grid">
+      <label>Find an invoice<input type="search" placeholder="Invoice number, client or service" value={search} onChange={event => setSearch(event.target.value)} /></label>
+      <label>Status<select value={status} onChange={event => setStatus(event.target.value)}>
+        <option value="">All statuses</option>{["Unpaid","Part paid","Overdue","Paid","Voided"].map(value => <option key={value}>{value}</option>)}
+      </select></label>
+    </div>
     <Feedback error={error} />
     {!data && !error && <p className="loading" role="status">Loading invoices…</p>}
-    {rows && (search && !rows.length ? <p className="muted">No invoices match your search.</p> : <InvoiceRows rows={rows} />)}
+    {rows && ((search || status) && !rows.length ? <p className="muted">No invoices match the selected filters.</p> : <InvoiceRows rows={rows} />)}
   </CareSection>;
 }
 
@@ -59,26 +72,46 @@ export function InvoiceWorkspace({ initial, admin }: { initial:Invoice; admin:bo
   const invoice = data ?? initial;
   const actions = useCareAction(reload);
   const operation = useRef<string|null>(null);
+  const [downloading,setDownloading] = useState(false);
+  const [downloadError,setDownloadError] = useState("");
   const balance = invoice.total_minor - invoice.paid_minor;
   const today = karachiInput(new Date().toISOString()).slice(0,10);
 
+  async function savePdf() {
+    setDownloading(true);
+    setDownloadError("");
+    try {
+      const { downloadInvoice } = await import("@/lib/invoice-pdf");
+      await downloadInvoice(invoice);
+    } catch {
+      setDownloadError("The PDF could not be downloaded. Try again or use Print / Save PDF.");
+    } finally {
+      setDownloading(false);
+    }
+  }
+
   return <div className="portal-shell invoice-page">
     <header className="portal-header invoice-toolbar"><Brand /><div>
-      <a className="button button-light" href={`/portal/care/${invoice.request_id}`}>Care plan</a>
-      <PrintCareDocument />
+      {invoice.billing_only ? <a className="button button-light" href="/portal/admin?view=invoices">Invoice register</a>
+        : <a className="button button-light" href={`/portal/care/${invoice.request_id}`}>Care plan</a>}
+      <button type="button" className="button button-primary" onClick={() => void savePdf()} disabled={downloading || actions.busy}>
+        <Download size={17} aria-hidden />{downloading ? "Preparing PDF…" : "Download PDF"}
+      </button>
+      <PrintCareDocument secondary />
     </div></header>
     <main className="wrap care-workspace">
-      <div className="invoice-toolbar"><Feedback error={error || actions.error} message={actions.message} /></div>
+      <div className="invoice-toolbar"><Feedback error={downloadError || error || actions.error} message={actions.message} /></div>
       <article className="portal-card invoice-sheet">
         <div className="invoice-header">
-          <div><Brand /><p>Plot R88, Sector 31C2, KDA Employees, 60 Ft Road<br />Korangi, Karachi<br />+92 309 2505351</p></div>
+          <div><Brand /><p className="invoice-multiline">{[...invoiceIssuer.address,invoiceIssuer.phone].join("\n")}</p></div>
           <div className="invoice-number"><h1>Invoice</h1><strong>{invoiceNumber(invoice.number)}</strong><StatusBadge value={invoiceStatus(invoice)} /></div>
         </div>
         <dl className="record-details invoice-address">
-          <div><dt>Billed to</dt><dd>{invoice.billed_to}<br />{invoice.billing_area}</dd></div>
-          <div><dt>Issued</dt><dd>{careDate(invoice.issued_at)}</dd></div>
+          <div><dt>Billed to</dt><dd className="invoice-multiline">{[invoice.billed_to,invoice.billing_address || invoice.billing_area,invoice.billing_phone,invoice.billing_email].filter(Boolean).join("\n")}</dd></div>
+          <div><dt>Invoice date</dt><dd>{careDate(invoice.invoice_date ?? invoice.issued_at)}</dd></div>
           <div><dt>Due date</dt><dd>{careDate(invoice.due_date)}</dd></div>
-          <div><dt>Care reference</dt><dd>{invoice.request_id.slice(0,8).toUpperCase()}</dd></div>
+          {!invoice.billing_only && <div><dt>Care reference</dt><dd>{invoice.request_id.slice(0,8).toUpperCase()}</dd></div>}
+          {invoice.billing_reference && <div><dt>Customer reference</dt><dd>{invoice.billing_reference}</dd></div>}
         </dl>
         {invoice.visit && <section className="invoice-visit"><h2>Booked nurse visit</h2><dl className="record-details">
           <div><dt>Assigned nurse</dt><dd>{invoice.visit.nurse_name} · {invoice.visit.qualification}</dd></div>
@@ -86,17 +119,17 @@ export function InvoiceWorkspace({ initial, admin }: { initial:Invoice; admin:bo
           <div><dt>Duration</dt><dd>{visitLength(invoice.visit.minutes)}</dd></div>
           <div><dt>Client rate</dt><dd>{pkr(invoice.visit.hourly_minor)}/hour</dd></div>
         </dl></section>}
-        <QuoteItems items={invoice.items} total={invoice.total_minor} />
+        <QuoteItems items={invoice.items} total={invoice.total_minor} discount={invoice.discount_minor} />
         <dl className="invoice-totals"><div><dt>Payments recorded</dt><dd>{pkr(invoice.paid_minor)}</dd></div>
           <div><dt>Balance due</dt><dd>{invoice.voided_at ? "—" : pkr(balance)}</dd></div></dl>
-        {invoice.note && <p className="care-note">{invoice.note}</p>}
+        {invoice.note && <p className="care-note invoice-multiline">{invoice.note}</p>}
         {invoice.voided_at && <p className="form-error">Voided {careDate(invoice.voided_at)}. {invoice.void_reason}</p>}
         {invoice.payments.length > 0 && <section className="invoice-payments"><h2>Payments received</h2>
           <div className="table-scroll"><table><thead><tr><th scope="col">Date</th><th scope="col">Method</th><th scope="col">Reference</th><th scope="col">Amount</th><th scope="col">Status</th></tr></thead>
             <tbody>{invoice.payments.map(payment => <tr key={payment.id}><td>{careDate(payment.paid_date)}</td><td>{payment.method}</td><td>{payment.reference || "—"}</td><td>{pkr(payment.amount_minor)}</td><td>{payment.reversed_at ? "Reversed" : "Recorded"}</td></tr>)}</tbody>
           </table></div>
         </section>}
-        {!invoice.voided_at && balance > 0 && <p className="muted">Contact the agency on +92 309 2505351 to confirm payment arrangements.</p>}
+        {!invoice.voided_at && balance > 0 && <p className="muted">Contact the agency on {invoiceIssuer.phone} to confirm payment arrangements.</p>}
       </article>
       {admin && !invoice.voided_at && <div className="invoice-toolbar care-stack">
         {balance > 0 && <CareSection title="Record a client payment">

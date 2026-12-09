@@ -42,7 +42,7 @@ export async function all<T>(query: string, ...args: (string | number)[]) {
 
 export async function recordsFor(module: string) {
   const rows = await all<Omit<AgencyRecord, "detail"> & { detail: string }>(
-    "SELECT id,status,detail,created_at,revision FROM agency_records WHERE module=? ORDER BY created_at DESC", module,
+    "SELECT id,status,detail,created_at,updated_at,revision FROM agency_records WHERE module=? ORDER BY created_at DESC", module,
   );
   return rows.map(record => ({ ...record, detail: JSON.parse(record.detail) as Record<string, string> }));
 }
@@ -119,7 +119,7 @@ export async function nurseApplicationList(params: URLSearchParams): Promise<Nur
 export async function agencyCounts() {
   const [records, requests, reviews, accounts, pendingApplications, pendingAttendance] = await Promise.all([
     all<{ module: string; count: number }>("SELECT module,COUNT(*) AS count FROM agency_records GROUP BY module"),
-    db.prepare("SELECT COUNT(*) FROM care_requests WHERE status='New'").first<number>("COUNT(*)"),
+    db.prepare("SELECT COUNT(*) FROM care_requests WHERE status='New' AND billing_only=0").first<number>("COUNT(*)"),
     db.prepare("SELECT COUNT(*) FROM client_reviews WHERE status IN ('New','Follow-up')").first<number>("COUNT(*)"),
     db.prepare("SELECT COUNT(*) FROM accounts").first<number>("COUNT(*)"),
     db.prepare("SELECT COUNT(*) FROM nurse_applications WHERE status='Pending'").first<number>("COUNT(*)"),

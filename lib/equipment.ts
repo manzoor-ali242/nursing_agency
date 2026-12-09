@@ -63,6 +63,18 @@ export type EquipmentRequestLine = {
 };
 export type AdminEquipmentRequestLine = EquipmentRequestLine & { inventory_id: string | null };
 
+export type InventoryMovement = {
+  number: number; inventory_id: string; sku: string; item_name: string; before_quantity: number;
+  after_quantity: number; reason: string; reference: string; recorded_at: string;
+};
+
+export function stockStatus(detail: Record<string,string>, status: string) {
+  if (status !== "Available") return status;
+  const quantity = Number(detail.quantity);
+  if (quantity === 0) return "Out of stock";
+  return detail.reorderLevel && quantity <= Number(detail.reorderLevel) ? "Low stock" : "In stock";
+}
+
 export function legacyEquipmentFields(detail: Record<string,string>): Record<string,string> {
   if (detail.offer) return detail;
   const rental = Boolean(detail.priceUnit && detail.priceUnit !== "Item");

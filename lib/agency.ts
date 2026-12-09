@@ -77,6 +77,9 @@ export const modules: Module[] = [
     { key: "name", label: "Item name" }, { key: "sku", label: "SKU or asset reference" }, { key: "quantity", label: "Units in stock", type: "number" }, { key: "location", label: "Storage or issue location" },
     { key: "category", label: "Category", options: inventoryCategories, optional: true },
     { key: "model", label: "Model or size", optional: true },
+    { key: "supplier", label: "Supplier", optional: true },
+    { key: "reorderLevel", label: "Low-stock threshold", type: "number", optional: true },
+    { key: "costPrice", label: "Purchase cost per item (PKR)", type: "number", optional: true },
     { key: "offer", label: "Offer options", options: equipmentOffers, optional: true },
     { key: "salePrice", label: "Sale price per item (PKR)", type: "number", optional: true },
     { key: "rentalPrice", label: "Rental price (PKR)", type: "number", optional: true },
@@ -109,5 +112,5 @@ export type Role = "admin" | "staff" | "client";
 export type AccessGrant = { email: string; role: Exclude<Role, "admin">; created_at: string };
 export type RequestRow = { id: string; name: string; phone: string; area: string; city: string; patient_name: string; service: string; timing: string; status: string; quote_status?: string | null; internal_note?: string; created_at: string };
 export type ReviewRow = { id: string; reviewer: string; staff: string; patient: string; address: string; review_date: string; signature: string; checks: { answer: string; note: string }[]; remarks: string; status: string; internal_note?: string; created_at: string };
-export type AgencyRecord = { id: string; status: string; detail: Record<string, string>; created_at: string; revision?: number };
+export type AgencyRecord = { id: string; status: string; detail: Record<string, string>; created_at: string; updated_at: string; revision?: number };
 export type AccountRow = { id: string; name: string; email: string; role: Role; created_at: string };

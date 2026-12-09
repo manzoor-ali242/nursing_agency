@@ -2,6 +2,11 @@ import type { AdminEquipmentRequestLine, EquipmentListing, EquipmentRequestLine 
 
 export const rateUnits = ["Visit", "Hour", "Session", "8-hour shift", "12-hour shift", "24-hour period", "Rental day", "Week", "Month"] as const;
 export const paymentMethods = ["Bank transfer", "Cash", "Mobile wallet", "Cheque", "Other"] as const;
+export const invoiceIssuer = {
+  name:"Health Care Station",
+  address:["Plot R88, Sector 31C2, KDA Employees, 60 Ft Road","Korangi, Karachi"],
+  phone:"+92 309 2505351",
+};
 
 export type CareRate = { service: string; unit: string; amount_minor: number; note: string; published: number };
 export type LineItem = { description: string; quantity: number; unit: string; amount_minor: number };
@@ -31,9 +36,13 @@ export type AttendanceRow = PrivateShift & { service: string; area: string; clie
 export type Payment = { id: string; amount_minor: number; paid_date: string; method: string; reference: string; reversed_at: string | null };
 export type InvoiceSummary = {
   number: number; request_id: string; billed_to: string; service: string; total_minor: number;
-  paid_minor: number; issued_at: string; due_date: string; voided_at: string | null;
+  paid_minor: number; issued_at: string; invoice_date: string | null; due_date: string; voided_at: string | null; billing_only: number;
 };
-export type Invoice = InvoiceSummary & { billing_area: string; items: LineItem[]; note: string; void_reason: string; payments: Payment[]; visit: InvoicedVisit | null };
+export type Invoice = InvoiceSummary & {
+  billing_area: string; billing_address: string; billing_phone: string; billing_email: string;
+  billing_reference: string; discount_minor: number; items: LineItem[]; note: string; void_reason: string;
+  payments: Payment[]; visit: InvoicedVisit | null;
+};
 export type NursePayStatement = Pick<NurseShift,"id"|"service"|"area"|"starts_at"|"ends_at"|"verified_in"|"verified_out"|"visit_minutes"|"nurse_rate_minor"|"pay_minor"|"paid_at"|"pay_reference"|"nurse_invoice_at"|"nurse_invoice_reference"|"visit_summary"> & { staff_name:string; approved_at:string };
 export type CareRequestDetails = {
   id: string; service: string; timing: string; area: string; status: string; name: string;

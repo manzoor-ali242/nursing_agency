@@ -1,28 +1,43 @@
+import { strToU8, zipSync } from "fflate";
 import { getChatGPTUser } from "@/app/chatgpt-auth";
-import { accountFor, recordsFor } from "@/lib/agency-server";
+import { accountFor } from "@/lib/agency-server";
 import { modules } from "@/lib/agency";
+import { businessReports, csv, invoiceReports, priceListReport, registerReport, stockHistoryReport } from "@/lib/business-reports";
+import { karachiInput } from "@/lib/care";
 
 export const dynamic = "force-dynamic";
 
-function cell(value: string) {
-  const literal = /^[\s]*[=+\-@]|^[\t\r\n]/.test(value) ? "'" + value : value;
-  return '"' + literal.replaceAll('"', '""') + '"';
+const headers = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
+
+function download(body: BodyInit, filename: string, type: string) {
+  return new Response(body,{
+    headers: { ...headers,"Content-Type": type,"Content-Disposition": `attachment; filename="${filename}"` },
+  });
 }
 
 export async function GET(request: Request) {
-  const headers = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
-  const user = await getChatGPTUser();
-  const account = user && await accountFor(user);
-  if (account?.role !== "admin") return new Response("Access denied.", { status: account ? 403 : 401, headers });
-  const id = new URL(request.url).searchParams.get("module");
-  const module = modules.find(item => item.id === id);
-  if (!module) return new Response("Unknown report.", { status: 404, headers });
-  const rows = await recordsFor(module.id);
-  const lines = [
-    [...module.fields.map(field => field.label), "Status", "Created"],
-    ...rows.map(row => [...module.fields.map(field => row.detail[field.key] ?? ""), row.status, row.created_at]),
-  ];
-  return new Response("\uFEFF" + lines.map(line => line.map(cell).join(",")).join("\r\n"), {
-    headers: { ...headers, "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="hcs-${module.id}.csv"` },
-  });
+  try {
+    const user = await getChatGPTUser();
+    const account = user && await accountFor(user);
+    if (account?.role !== "admin") return new Response("Access denied.",{ status: account ? 403 : 401,headers });
+    const id = new URL(request.url).searchParams.get("module");
+    if (id === "business-records") {
+      const reports = await businessReports();
+      const files = Object.fromEntries(Object.entries(reports).map(([id,report]) => [`hcs-${id}.csv`,strToU8(csv(report))]));
+      const archive = zipSync(files,{ level: 1 });
+      const date = karachiInput(new Date().toISOString()).slice(0,10);
+      return download(new Uint8Array(archive),`hcs-business-records-${date}.zip`,"application/zip");
+    }
+    const module = modules.find(item => item.id === id);
+    const report = module ? await registerReport(module)
+      : id === "stock-history" ? await stockHistoryReport()
+      : id === "published-price-list" ? await priceListReport()
+      : id === "issued-invoices" || id === "invoice-items" || id === "invoice-payments" ? (await invoiceReports())[id]
+      : null;
+    if (!report) return new Response("Unknown report.",{ status:404,headers });
+    return download(csv(report),`hcs-${id}.csv`,"text/csv; charset=utf-8");
+  } catch (error) {
+    console.error("Agency export failed",error instanceof Error ? error.name : "Unknown error");
+    return new Response("This report is temporarily unavailable. Try downloading it again.",{ status:503,headers });
+  }
 }

@@ -51,6 +51,21 @@ function money(form: Form, key: string, label: string, minimum = 1) {
   return amount;
 }
 
+function billingItems(value: unknown, document: string): LineItem[] {
+  if (!Array.isArray(value) || !value.length || value.length > 20) {
+    throw new CareError(`Add between 1 and 20 ${document} items.`);
+  }
+  return value.map(raw => {
+    const item = object(raw);
+    return {
+      description: text(item,"description","item description",180),
+      quantity: integer(item.quantity,1,1000),
+      unit: text(item,"unit","billing unit",35),
+      amount_minor: money(item,"amount","unit fee",0),
+    };
+  });
+}
+
 function safeDate(value: string) {
   if (/^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value) return value;
   throw new CareError("Enter a valid date.");
@@ -113,14 +128,7 @@ async function shareQuote(body: Form) {
   const id = text(body, "id", "care reference", 100);
   const revision = integer(body.revision, 0);
   const note = text(body, "note", "quote note", 1400, true);
-  if (!Array.isArray(body.items) || !body.items.length || body.items.length > 20) throw new CareError("Add between 1 and 20 quote items.");
-  const items: LineItem[] = body.items.map(raw => {
-    const item = object(raw);
-    return {
-      description: text(item, "description", "item description", 180), quantity: integer(item.quantity, 1, 1000),
-      unit: text(item, "unit", "billing unit", 35), amount_minor: money(item, "amount", "unit fee", 0),
-    };
-  });
+  const items = billingItems(body.items,"quote");
   const total = items.reduce((sum, item) => sum + item.quantity * item.amount_minor, 0);
   if (total <= 0) throw new CareError("The quote total must be greater than zero.");
   const encoded = JSON.stringify(items);
@@ -228,7 +236,7 @@ async function linkClient(body: Form) {
   if (body.confirmed !== true) throw new CareError("Confirm that you have verified the requester before linking their account.");
   const result = await db.prepare(`
     UPDATE care_requests SET account_id=(SELECT a.id FROM accounts a WHERE a.email=?1)
-    WHERE id=?2 AND account_id IS NULL AND EXISTS(
+    WHERE id=?2 AND billing_only=0 AND account_id IS NULL AND EXISTS(
       SELECT 1 FROM accounts a WHERE a.email=?1 AND a.role='client'
         AND NOT EXISTS(SELECT 1 FROM owner_access WHERE account_id=a.id)
     )
@@ -451,18 +459,67 @@ async function issueInvoice(body: Form) {
   const revision = integer(body.revision);
   const due = safeDate(text(body,"dueDate","due date",10));
   if (due < today()) throw new CareError("Choose a due date on or after today.");
+  const billedTo = text(body,"billedTo","billing name",180,true);
+  const address = text(body,"billingAddress","billing address",420,true);
+  const reference = text(body,"billingReference","billing reference",120,true);
+  const note = body.invoiceNote === undefined ? null : text(body,"invoiceNote","invoice note",1400,true);
   const result = await db.prepare(`
-    INSERT INTO care_invoices(request_id,quote_revision,billed_to,billing_area,items,total_minor,note,due_date,visit_details)
-    SELECT r.id,q.revision,r.name,r.area,q.items,q.total_minor,q.note,?1,
+    INSERT INTO care_invoices(request_id,quote_revision,billed_to,billing_area,items,total_minor,note,due_date,visit_details,
+      billing_address,billing_phone,billing_reference)
+    SELECT r.id,q.revision,COALESCE(NULLIF(?4,''),r.name),r.area,q.items,q.total_minor,COALESCE(?7,q.note),?1,
       CASE WHEN s.id IS NOT NULL THEN json_object('nurse_name',s.nurse_name,'qualification',s.qualification,
-        'starts_at',s.starts_at,'ends_at',s.ends_at,'minutes',s.visit_minutes,'hourly_minor',s.client_rate_minor) END
+        'starts_at',s.starts_at,'ends_at',s.ends_at,'minutes',s.visit_minutes,'hourly_minor',s.client_rate_minor) END,
+      COALESCE(NULLIF(?5,''),r.care_address || ', ' || r.area || CASE WHEN r.city='' THEN '' ELSE ', ' || r.city END),r.phone,?6
     FROM care_requests r JOIN care_quotes q ON q.request_id=r.id
     LEFT JOIN care_shifts s ON s.id=q.hourly_visit_id AND s.booking_phase='Confirmed'
     WHERE r.id=?2 AND q.revision=?3 AND q.status='Accepted' AND trim(r.care_address)<>''
       AND (q.hourly_visit_id IS NULL OR s.id IS NOT NULL)
       AND NOT EXISTS(SELECT 1 FROM care_invoices i WHERE i.request_id=r.id AND i.voided_at IS NULL)
-  `).bind(due,id,revision).run();
+  `).bind(due,id,revision,billedTo,address,reference,note).run();
   changed(result,"Confirm the visit address and accepted quote. This care request can have one active invoice.");
+}
+
+async function createBusinessInvoice(body: Form) {
+  const operation = text(body,"operation","submission reference",36);
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(operation)) throw new CareError("Open the invoice form again.");
+  const id = `billing-${operation}`;
+  const billedTo = text(body,"billedTo","billing name",180);
+  const address = text(body,"billingAddress","billing address",420);
+  const phone = text(body,"billingPhone","billing phone",45,true);
+  const email = text(body,"billingEmail","billing email",180,true);
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new CareError("Enter a valid billing email address.");
+  const reference = text(body,"billingReference","billing reference",120,true);
+  const note = text(body,"invoiceNote","invoice note",1400,true);
+  const date = safeDate(text(body,"invoiceDate","invoice date",10));
+  const due = safeDate(text(body,"dueDate","due date",10));
+  if (date > today() || due < date) throw new CareError("The invoice date must be today or earlier, and the due date must be on or after the invoice date.");
+  const items = billingItems(body.items,"invoice");
+  const discount = body.discount ? money(body,"discount","discount",0) : 0;
+  const total = items.reduce((sum,item) => sum + item.quantity * item.amount_minor,0) - discount;
+  if (total <= 0) throw new CareError("The total after discount must be greater than zero.");
+  const fields = [id,billedTo,JSON.stringify(items),total,note,due,date,phone,email,reference,discount,address] as const;
+
+  // The shared invoice and payment register uses a request ID. This private billing reference stays outside the care queues.
+  const [, , result] = await db.batch<{ number: number }>([
+    db.prepare(`
+      INSERT INTO care_requests(id,name,phone,area,service,timing,status,billing_only)
+      VALUES(?,?,?,'','Business invoice','','Closed',1) ON CONFLICT(id) DO NOTHING
+    `).bind(id,billedTo,phone),
+    db.prepare(`
+      INSERT INTO care_invoices(request_id,quote_revision,billed_to,billing_area,items,total_minor,note,due_date,invoice_date,
+        billing_phone,billing_email,billing_reference,discount_minor,billing_address)
+      SELECT ?1,0,?2,'',?3,?4,?5,?6,?7,?8,?9,?10,?11,?12
+      WHERE NOT EXISTS(SELECT 1 FROM care_invoices WHERE request_id=?1)
+    `).bind(...fields),
+    db.prepare(`
+      SELECT number FROM care_invoices WHERE request_id=?1 AND billed_to=?2 AND items=?3 AND total_minor=?4 AND note=?5
+        AND due_date=?6 AND invoice_date=?7 AND billing_phone=?8 AND billing_email=?9 AND billing_reference=?10
+        AND discount_minor=?11 AND billing_address=?12
+    `).bind(...fields),
+  ]);
+  const number = result.results[0]?.number;
+  if (!number) throw new CareError("This submission already created an invoice with different details. Open a new invoice form.",409);
+  return number;
 }
 
 async function recordPayment(body: Form) {
@@ -541,6 +598,7 @@ export async function POST(request: Request) {
           break;
         }
         case "issue-invoice": await issueInvoice(body); break;
+        case "create-business-invoice": return respond({ number: await createBusinessInvoice(body) },201);
         case "record-payment": await recordPayment(body); break;
         case "reverse-payment":
         case "void-invoice": await correctInvoice(body,action); break;
