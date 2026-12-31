@@ -1,10 +1,13 @@
 import { getChatGPTUser } from "@/app/chatgpt-auth";
 import { agencyCounts, accountFor, all, db, equipmentListings, hasOwner, nurseApplicationFor, nurseApplicationList, ownerSetupCode, recordsFor, reviewsFor } from "@/lib/agency-server";
-import { modules, patientRelationships, requestStatuses, reviewQuestions, reviewStatuses, services, timingOptions, type AccessGrant, type AccountRow, type Field, type RequestRow } from "@/lib/agency";
-import { toMinor } from "@/lib/care";
+import { financeRegisterIds, modules, patientRelationships, requestStatuses, reviewQuestions, reviewStatuses, roles, services, timingOptions, type AccessGrant, type AccountRow, type Field, type RequestRow } from "@/lib/agency";
+import { karachiInput, toMinor } from "@/lib/care";
 import { nurseShifts } from "@/lib/care-server";
 import { equipmentChoices,equipmentGuide,equipmentModes,equipmentRate,legacyEquipmentFields,maxEquipmentQuantity,maxEquipmentSelections,maxRentalPeriods,type EquipmentMode,type InventoryMovement } from "@/lib/equipment";
 import { NurseDocumentError, saveNurseApplication } from "@/lib/nurse-documents-server";
+import { notifyCareRequest } from "@/lib/whatsapp-server";
+import { validMonth } from "@/lib/monthly-finance";
+import { monthlyFinance } from "@/lib/monthly-finance-server";
 
 export const dynamic = "force-dynamic";
 
@@ -87,8 +90,22 @@ export async function GET(request: Request) {
     const account = requireAccount(await currentAccount());
     const params = new URL(request.url).searchParams;
     const section = params.get("section");
+    if (section === "monthly-accounts" && (account.role === "admin" || account.role === "accountant")) {
+      const month = params.get("month") ?? "";
+      if (!validMonth(month)) throw new Invalid("Choose a valid report month.");
+      return json(await monthlyFinance(month));
+    }
+    if (section === "my-salary" && account.role === "staff") {
+      return json({ rows:await all(`
+        SELECT id,status,json_extract(detail,'$.date') AS date,json_extract(detail,'$.paidDate') AS paidDate,
+          json_extract(detail,'$.gross') AS gross,json_extract(detail,'$.deductions') AS deductions,
+          json_extract(detail,'$.reference') AS reference FROM agency_records
+        WHERE module='payroll' AND status IN ('Approved','Paid')
+          AND json_extract(detail,'$.staffEmail')=? ORDER BY date DESC
+      `,account.email) });
+    }
     if (section === "self") {
-      return json({ account, canSetUp: Boolean(ownerSetupCode) && account.role !== "admin" && !(await hasOwner()) });
+      return json({ account, canSetUp: Boolean(ownerSetupCode) && account.role === "client" && !(await hasOwner()) });
     }
     if (section === "my-requests" && account.role === "client") {
       return json({ rows: await all<RequestRow>(`
@@ -97,7 +114,7 @@ export async function GET(request: Request) {
       `, account.id) });
     }
     if (section === "my-reviews" && account.role === "client") return json({ rows: await reviewsFor(account.id) });
-    if (section === "my-nurse-profile" && account.role !== "admin") {
+    if (section === "my-nurse-profile" && (account.role === "client" || account.role === "staff")) {
       return json({ profile: await nurseApplicationFor(account.id) });
     }
     if (section === "my-shifts" && account.role === "staff") {
@@ -109,19 +126,35 @@ export async function GET(request: Request) {
         FROM agency_records WHERE module='assignments' AND staff_email=? ORDER BY date DESC,start DESC
       `, account.email) });
     }
+    if (section && financeRegisterIds.includes(section) && (account.role === "admin" || account.role === "accountant")) {
+      return json({ rows: await recordsFor(section) });
+    }
+    if (section === "finance-history" && (account.role === "admin" || account.role === "accountant")) {
+      const rows = await all(`
+        SELECT h.number,h.status,h.detail,h.previous_status,h.previous_detail,h.changed_at,COALESCE(a.name,'Agency') AS editor
+        FROM finance_record_history h LEFT JOIN accounts a ON a.id=h.edited_by
+        WHERE h.record_id=? ORDER BY h.number DESC LIMIT 100
+      `,params.get("id") ?? "");
+      return json({ rows });
+    }
     requireAdmin(account);
     if (section === "nurse-applications") return json(await nurseApplicationList(params));
     if (section === "overview") return json({ counts: await agencyCounts() });
-    if (section === "requests") return json({ rows: await all<RequestRow>("SELECT id,name,phone,area,city,patient_name,service,timing,status,internal_note,created_at FROM care_requests WHERE billing_only=0 ORDER BY created_at DESC") });
+    if (section === "requests") return json({ rows: await all<RequestRow>(`SELECT id,name,phone,area,city,patient_name,service,timing,status,internal_note,created_at,
+      CASE WHEN whatsapp_status='Sending' AND whatsapp_attempt_at<datetime('now','-1 minute') THEN 'Unconfirmed' ELSE whatsapp_status END AS whatsapp_status
+      FROM care_requests WHERE billing_only=0 ORDER BY created_at DESC`) });
     if (section === "inventory-history") return json({
       rows: await all<InventoryMovement>("SELECT * FROM inventory_movements ORDER BY number DESC LIMIT 100"),
     });
     if (section === "reviews") return json({ rows: await reviewsFor() });
     if (section === "users") {
+      if (!account.is_owner) throw new Invalid("Only the site owner can manage portal access.",403);
       const [rows, grants] = await Promise.all([
         all<AccountRow>(`
-          SELECT a.id,a.name,a.email,a.created_at,CASE WHEN o.account_id IS NOT NULL THEN 'admin' ELSE a.role END AS role
-          FROM accounts a LEFT JOIN owner_access o ON a.id=o.account_id ORDER BY a.created_at DESC
+          SELECT a.id,a.name,a.email,a.created_at,o.account_id IS NOT NULL AS is_owner,
+            CASE WHEN o.account_id IS NOT NULL THEN 'admin' ELSE COALESCE(p.role,a.role) END AS role
+          FROM accounts a LEFT JOIN owner_access o ON a.id=o.account_id
+          LEFT JOIN agency_privileged_roles p ON p.account_id=a.id ORDER BY a.created_at DESC
         `),
         all<AccessGrant>("SELECT email,role,created_at FROM agency_access_grants ORDER BY created_at DESC"),
       ]);
@@ -187,6 +220,8 @@ async function requestCare(body: Input, account: AccountRow | null) {
     SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM care_requests WHERE id=?)
   `).bind(id,item.key,item.inventoryId,item.name,item.mode,item.quantity,item.periods,item.rate.amount,item.rate.unit,id))]);
   if (!result.meta.changes) throw new Invalid("You’ve sent several requests recently. Please call the care team for help.", 429);
+  try { await notifyCareRequest(id); }
+  catch { console.warn("Could not record the WhatsApp alert status for a saved care request."); }
   return json({ reference: id.slice(0, 8).toUpperCase() }, 201);
 }
 
@@ -213,7 +248,15 @@ async function saveReview(body: Input, account: AccountRow) {
 
 async function claimOwner(body: Input, account: AccountRow) {
   const code = field(body, "code", "setup code", 100);
-  if (!ownerSetupCode || await hasOwner()) throw new Invalid("Owner setup is unavailable.", 403);
+  if (!ownerSetupCode || account.role !== "client" || await hasOwner()) throw new Invalid("Owner setup is unavailable.", 403);
+  const attempt = await db.prepare(`
+    INSERT INTO owner_claim_attempts(account_id,attempts) VALUES(?,1)
+    ON CONFLICT(account_id) DO UPDATE SET
+      attempts=CASE WHEN window_start<datetime('now','-15 minutes') THEN 1 ELSE attempts+1 END,
+      window_start=CASE WHEN window_start<datetime('now','-15 minutes') THEN CURRENT_TIMESTAMP ELSE window_start END
+    WHERE attempts<5 OR window_start<datetime('now','-15 minutes')
+  `).bind(account.id).run();
+  if (!attempt.meta.changes) throw new Invalid("Too many attempts. Try again in 15 minutes.",429);
   const digest = async (value: string) => new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)));
   const [expected, actual] = await Promise.all([digest(ownerSetupCode), digest(code)]);
   let mismatch = 0;
@@ -235,11 +278,13 @@ async function reviewNurseApplication(body: Input) {
       revision=revision+1,updated_at=CURRENT_TIMESTAMP
     WHERE account_id=?3 AND revision=?4 AND (status<>'Approved' OR ?1 IS NOT 'Declined')
       AND NOT EXISTS (SELECT 1 FROM owner_access WHERE account_id=?3)
+      AND NOT EXISTS (SELECT 1 FROM agency_privileged_roles WHERE account_id=?3)
   `).bind(status, note, id, revision);
   const results = decision === "approve" ? await db.batch([
     db.prepare(`
       UPDATE accounts SET role='staff'
       WHERE id=?1 AND NOT EXISTS (SELECT 1 FROM owner_access WHERE account_id=?1)
+        AND NOT EXISTS (SELECT 1 FROM agency_privileged_roles WHERE account_id=?1)
         AND EXISTS (SELECT 1 FROM nurse_applications WHERE account_id=?1 AND revision=?2)
     `).bind(id, revision),
     update,
@@ -248,20 +293,33 @@ async function reviewNurseApplication(body: Input) {
   return json({ ok: true });
 }
 
-async function saveAdmin(body: Input) {
+async function saveAdmin(body: Input, account: AccountRow) {
   const action = body.action;
   if (action === "review-nurse-application") return reviewNurseApplication(body);
-  if (action === "grant-access" || action === "revoke-access-grant") {
-    const email = formField(body, { key:"email", label:"Portal email", type:"email" });
+  if (action === "grant-access" || action === "revoke-access-grant" || action === "role") {
+    if (!account.is_owner) throw new Invalid("Only the site owner can manage portal access.",403);
+    const email = action === "role"
+      ? await db.prepare("SELECT email FROM accounts WHERE id=?").bind(field(body,"id","account",150)).first<string>("email")
+      : formField(body, { key:"email", label:"Portal email", type:"email" });
+    if (!email) throw new Invalid("Account not found.",404);
     if (action === "revoke-access-grant") {
       await db.prepare("DELETE FROM agency_access_grants WHERE email=?").bind(email).run();
       return json({ ok: true });
     }
-    const role = choice(body, "role", "role", ["client", "staff"]);
-    const [existing, pending] = await db.batch([
+    const role = choice(body, "role", "role", roles);
+    const privileged = role === "admin" || role === "accountant";
+    const [existing, , pending] = await db.batch([
       db.prepare(`
-        UPDATE accounts SET role=?2 WHERE email=?1 AND NOT EXISTS(SELECT 1 FROM owner_access WHERE account_id=accounts.id)
+        UPDATE accounts SET role=CASE WHEN ?2 IN ('client','staff') THEN ?2 ELSE role END
+        WHERE email=?1 AND NOT EXISTS(SELECT 1 FROM owner_access WHERE account_id=accounts.id)
       `).bind(email, role),
+      privileged ? db.prepare(`
+        INSERT INTO agency_privileged_roles(account_id,role)
+        SELECT id,?2 FROM accounts WHERE email=?1 AND NOT EXISTS(SELECT 1 FROM owner_access WHERE account_id=accounts.id)
+        ON CONFLICT(account_id) DO UPDATE SET role=excluded.role
+      `).bind(email,role) : db.prepare(`
+        DELETE FROM agency_privileged_roles WHERE account_id IN(SELECT id FROM accounts WHERE email=?)
+      `).bind(email),
       db.prepare(`
         INSERT INTO agency_access_grants(email,role)
         SELECT ?1,?2 WHERE NOT EXISTS(SELECT 1 FROM accounts WHERE email=?1)
@@ -272,6 +330,12 @@ async function saveAdmin(body: Input) {
     return json({ ok: true, pending: Boolean(pending.meta.changes) });
   }
   const id = field(body, "id", "record reference", 100, action === "record");
+  if (action === "retry-whatsapp") {
+    const status = await notifyCareRequest(id);
+    if (status === "Unavailable") throw new Invalid("Automatic WhatsApp alerts have not been configured.",409);
+    if (!status) throw new Invalid("This request is unavailable for a new alert. Reload the request list.",409);
+    return json({ status });
+  }
   if (action === "request-status" || action === "review-status") {
     const status = choice(body, "status", "status", action === "request-status" ? requestStatuses : reviewStatuses);
     const note = field(body, "note", "internal note", 2500, true);
@@ -281,15 +345,11 @@ async function saveAdmin(body: Input) {
     if (!result.meta.changes) throw new Invalid("Record not found.", 404);
     return json({ ok: true });
   }
-  if (action === "role") {
-    const role = choice(body, "role", "role", ["client", "staff"]);
-    const result = await db.prepare("UPDATE accounts SET role=? WHERE id=? AND NOT EXISTS (SELECT 1 FROM owner_access WHERE account_id=?)").bind(role, id, id).run();
-    if (!result.meta.changes) throw new Invalid("This account cannot be updated.", 404);
-    return json({ ok: true });
-  }
   if (action !== "record") throw new Invalid("Choose a valid action.");
   const module = modules.find(item => item.id === body.module);
   if (!module) throw new Invalid("Choose a valid module.");
+  const financialRecord = financeRegisterIds.includes(module.id);
+  if (account.role !== "admin" && !(account.role === "accountant" && financialRecord)) requireAdmin(account);
   let input = object(body.detail);
   if (module.id === "inventory" && !Object.hasOwn(input,"offer") && typeof input.price === "string" && typeof input.priceUnit === "string") {
     input = {...input,...legacyEquipmentFields({ price:input.price,priceUnit:input.priceUnit })};
@@ -299,6 +359,51 @@ async function saveAdmin(body: Input) {
   const status = choice(body, "status", "status", module.statuses);
   if (module.id === "leave" && detail.from > detail.to) throw new Invalid("The leave end date must be on or after the start date.");
   if (module.id === "payroll" && Number(detail.deductions) > Number(detail.gross)) throw new Invalid("Deductions cannot exceed gross pay.");
+  if (financialRecord) {
+    const current = id ? await db.prepare("SELECT status,detail FROM agency_records WHERE id=? AND module=?")
+      .bind(id,module.id).first<{status:string;detail:string}>() : null;
+    const previous = current ? JSON.parse(current.detail) as Record<string,string> : {};
+    const today = karachiInput(new Date().toISOString()).slice(0,10);
+    if (["payroll","purchases","expenses"].includes(module.id)) {
+      if (status === "Paid" && !detail.paidDate && (current?.status !== "Paid" || previous.paidDate)) {
+        throw new Invalid("Enter the actual payment date before marking this record paid.");
+      }
+      if (status === "Paid" && detail.paidDate > today) throw new Invalid("Enter a payment date on or before today.");
+      if (status !== "Paid") detail.paidDate = "";
+    }
+    if (module.id === "payments" && !detail.direction && (!current || previous.direction)) {
+      throw new Invalid("Choose whether the payment was money in or money out.");
+    }
+    if (module.id === "payroll" && detail.staffEmail && detail.staffEmail !== previous.staffEmail) {
+      const nurse = await db.prepare(`SELECT a.id FROM accounts a WHERE a.email=? AND a.role='staff'
+        AND NOT EXISTS(SELECT 1 FROM agency_privileged_roles p WHERE p.account_id=a.id)
+        AND NOT EXISTS(SELECT 1 FROM owner_access o WHERE o.account_id=a.id)`).bind(detail.staffEmail).first();
+      if (!nurse) throw new Invalid("Enter the portal email of a registered nurse, or leave it blank for a manual salary entry.");
+    }
+    if (module.id === "ledger" && detail.debit.toLowerCase() === detail.credit.toLowerCase()) {
+      throw new Invalid("Choose different debit and credit accounts.");
+    }
+    const values = JSON.stringify(detail);
+    if (id) {
+      const revision = integer(body,"revision","record revision",1,Number.MAX_SAFE_INTEGER);
+      const [snapshot, updated] = await db.batch([
+        db.prepare(`INSERT INTO finance_record_history(record_id,edited_by,previous_status,previous_detail,status,detail)
+          SELECT id,?1,status,detail,?2,?3 FROM agency_records WHERE id=?4 AND module=?5 AND revision=?6
+        `).bind(account.id,status,values,id,module.id,revision),
+        db.prepare(`UPDATE agency_records SET status=?,detail=?,updated_at=CURRENT_TIMESTAMP,revision=revision+1
+          WHERE id=? AND module=? AND revision=?`).bind(status,values,id,module.id,revision),
+      ]);
+      if (!snapshot.meta.changes || !updated.meta.changes) throw new Invalid("This record changed. Reload it before saving.",409);
+    } else {
+      const newId = crypto.randomUUID();
+      await db.batch([
+        db.prepare("INSERT INTO agency_records(id,module,status,detail) VALUES(?,?,?,?)").bind(newId,module.id,status,values),
+        db.prepare("INSERT INTO finance_record_history(record_id,edited_by,status,detail) VALUES(?,?,?,?)")
+          .bind(newId,account.id,status,values),
+      ]);
+    }
+    return json({ ok:true },id ? 200 : 201);
+  }
   if (module.id === "inventory") {
     detail.quantity = String(integer(detail,"quantity","whole-number stock quantity",0,1000000));
     if (detail.reorderLevel) detail.reorderLevel = String(integer(detail,"reorderLevel","low-stock threshold",0,1000000));
@@ -381,8 +486,8 @@ export async function POST(request: Request) {
       return json({ profile },profile?.revision === 1 ? 201 : 200);
     }
     if (body.action === "claim-owner") return await claimOwner(body, signedIn);
-    requireAdmin(signedIn);
-    return await saveAdmin(body);
+    if (!(signedIn.role === "accountant" && body.action === "record")) requireAdmin(signedIn);
+    return await saveAdmin(body,signedIn);
   } catch (error) {
     return failure(error);
   }

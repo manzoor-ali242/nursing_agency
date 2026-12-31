@@ -30,6 +30,9 @@ export type NurseApplication = {
   city: string;
   home_address: string;
   languages: string;
+  bank_name: string;
+  bank_holder: string;
+  bank_account: string;
   qualification: string;
   experience: number;
   specialties: string;
@@ -42,7 +45,7 @@ export type NurseApplication = {
   updated_at: string;
 };
 
-export type AdminNurseApplication = NurseApplication & {
+export type AdminNurseApplication = Omit<NurseApplication,"bank_name"|"bank_holder"|"bank_account"> & {
   account_id: string;
   email: string;
   role: Role;

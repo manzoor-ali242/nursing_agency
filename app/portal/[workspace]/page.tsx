@@ -17,13 +17,13 @@ export const dynamic = "force-dynamic";
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { workspace } = await params;
-  const title = workspace === "nurse" || workspace === "family" || workspace === "admin" ? portalWorkspaces[workspace].title : "Care portals";
+  const title = Object.hasOwn(portalWorkspaces,workspace) ? portalWorkspaces[workspace as keyof typeof portalWorkspaces].title : "Care portals";
   return { title, robots: { index: false, follow: false } };
 }
 
 export default async function WorkspacePage({ params, searchParams }: Props) {
   const { workspace } = await params;
-  if (workspace !== "nurse" && workspace !== "family" && workspace !== "admin") notFound();
+  if (workspace !== "nurse" && workspace !== "family" && workspace !== "admin" && workspace !== "accountant") notFound();
   const entry = portalWorkspaces[workspace];
   const view = (await searchParams).view;
   const profile = workspace === "nurse" && view === "profile";
@@ -48,7 +48,7 @@ export default async function WorkspacePage({ params, searchParams }: Props) {
       <a className="text-link" href="/portal">All care portals</a>
     </div></main>;
   }
-  const canSetUp = workspace === "admin" && account.role !== "admin" && Boolean(ownerSetupCode) && !(await hasOwner());
+  const canSetUp = workspace === "admin" && account.role === "client" && Boolean(ownerSetupCode) && !(await hasOwner());
   const ownWorkspace = portalForRole(account.role);
   if (ownWorkspace !== workspace && !(workspace === "nurse" && account.role === "client") && !canSetUp) {
     return <main className="signin-page"><div className="signin-card">
@@ -60,5 +60,6 @@ export default async function WorkspacePage({ params, searchParams }: Props) {
   }
   return <Portal workspace={workspace} account={account} canSetUp={canSetUp} signOut={signOut}
     initialSection={workspace === "admin" ? (canSetUp ? "" : invoices ? "care-invoices" : "overview") : workspace === "family" ? "my-requests"
+      : workspace === "accountant" ? "monthly-accounts"
       : account.role === "staff" && !profile ? (view === "earnings" ? "my-pay" : "my-shifts") : "my-nurse-profile"} />;
 }

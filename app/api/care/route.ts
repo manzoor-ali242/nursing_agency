@@ -1,9 +1,11 @@
 import { getChatGPTUser } from "@/app/chatgpt-auth";
-import { accountFor, db } from "@/lib/agency-server";
+import { medicationOutcomes, staffRequestKinds, visitUpdateKinds, type StaffRequest, type VisitUpdate } from "@/lib/staff-work";
+import { accountFor, all, db } from "@/lib/agency-server";
 import { services, type AccountRow } from "@/lib/agency";
 import { karachiInput, paymentMethods, rateUnits, toMinor, visitAmount, visitLength, workedMinutes, type LineItem } from "@/lib/care";
 import { attendanceRows, careInvoiceFor, careInvoices, carePlanFor, careRates, employmentStartFor, nurseShifts } from "@/lib/care-server";
 import { maxEquipmentQuantity } from "@/lib/equipment";
+import type { ClientCollection } from "@/lib/monthly-finance";
 
 export const dynamic = "force-dynamic";
 type Form = Record<string, unknown>;
@@ -102,6 +104,35 @@ export async function GET(request: Request) {
     const account = await signedIn();
     const params = new URL(request.url).searchParams;
     const section = params.get("section");
+    if (section === "visit-updates") {
+      const id = params.get("id") ?? "";
+      if (account.role !== "admin" && account.role !== "staff") throw new CareError("Visit updates are private.",403);
+      const visit = await db.prepare("SELECT staff_id FROM care_shifts WHERE id=?").bind(id).first<string>("staff_id");
+      if (!visit || (account.role === "staff" && visit !== account.id)) throw new CareError("Visit not found.",404);
+      return respond({ rows: await all<VisitUpdate>(`
+        SELECT u.id,u.kind,u.occurred_at,u.medicine,u.dose,u.route,u.outcome,u.note,u.created_at,u.corrects,
+          COALESCE(n.name,a.name) AS staff_name, EXISTS(SELECT 1 FROM visit_updates c WHERE c.corrects=u.id) AS corrected
+        FROM visit_updates u JOIN accounts a ON a.id=u.staff_id LEFT JOIN nurse_applications n ON n.account_id=a.id
+        WHERE u.shift_id=? ORDER BY u.occurred_at DESC,u.created_at DESC,u.id
+      `,id) });
+    }
+    if (section === "staff-requests") {
+      if (account.role !== "admin" && account.role !== "staff") throw new CareError("Staff requests are private.",403);
+      return respond({ rows: await all<StaffRequest>(`
+        SELECT r.*,COALESCE(n.name,a.name) AS name,a.email
+        FROM staff_requests r JOIN accounts a ON a.id=r.staff_id LEFT JOIN nurse_applications n ON n.account_id=a.id
+        WHERE ?=1 OR r.staff_id=? ORDER BY (r.status='Pending') DESC,r.created_at DESC
+      `,account.role === "admin" ? 1 : 0,account.id) });
+    }
+    if (section === "client-collections") {
+      if (account.role !== "admin" && account.role !== "accountant") throw new CareError("Collections require finance access.",403);
+      return respond({ rows:await all<ClientCollection>(`
+        SELECT i.number,i.invoice_date,i.due_date,i.total_minor,
+          COALESCE((SELECT SUM(p.amount_minor) FROM care_payments p WHERE p.invoice_number=i.number AND p.reversed_at IS NULL),0) AS paid_minor
+        FROM care_invoices i WHERE i.voided_at IS NULL AND paid_minor<i.total_minor
+        ORDER BY i.due_date,i.number
+      `) });
+    }
     if (section === "plan") {
       const plan = await carePlanFor(account, params.get("id") ?? "");
       if (!plan) throw new CareError("Care request not found.", 404);
@@ -111,8 +142,8 @@ export async function GET(request: Request) {
       const [rows, employmentStart] = await Promise.all([nurseShifts(account.id), employmentStartFor(account.email)]);
       return respond({ rows, employmentStart });
     }
-    if (section === "invoices" && account.role !== "staff") return respond({ rows: await careInvoices(account) });
-    if (section === "invoice" && account.role !== "staff") {
+    if (section === "invoices" && (account.role === "admin" || account.role === "client")) return respond({ rows: await careInvoices(account) });
+    if (section === "invoice" && (account.role === "admin" || account.role === "client")) {
       const invoice = await careInvoiceFor(account, integer(params.get("number")));
       if (!invoice) throw new CareError("Invoice not found.", 404);
       return respond(invoice);
@@ -190,7 +221,7 @@ async function updateEquipmentFulfillment(body: Form, returning: boolean) {
 }
 
 async function quoteResponse(body: Form, account: AccountRow) {
-  if (account.role === "staff") throw new CareError("Use a client account to respond to a quote.", 403);
+  if (account.role !== "client" && account.role !== "admin") throw new CareError("Use a client account to respond to a quote.", 403);
   if (account.role === "admin" && body.confirmed !== true) throw new CareError("Confirm that the client agreed to this response before recording it.");
   const id = text(body,"id","care reference",100);
   const status = choice(body,"status","quote response",["Accepted","Declined"]);
@@ -245,6 +276,14 @@ async function linkClient(body: Form) {
 }
 
 const nurseAvailableForDates = `
+  NOT EXISTS(SELECT 1 FROM agency_privileged_roles WHERE account_id=a.id)
+  AND NOT EXISTS(
+    SELECT 1 FROM staff_requests r CROSS JOIN dates x
+    WHERE r.staff_id=a.id AND r.status='Approved'
+      AND datetime(x.ends)>datetime(r.start_date,'-5 hours')
+      AND (r.kind='Resignation' OR datetime(x.starts)<datetime(r.end_date,'+19 hours'))
+  )
+  AND
   NOT EXISTS(
     SELECT 1 FROM care_shifts s CROSS JOIN dates x
     WHERE s.staff_id=a.id AND s.status<>'Cancelled' AND s.starts_at<x.ends AND s.ends_at>x.starts
@@ -367,7 +406,9 @@ async function assignShift(body: Form) {
 
 async function changeAttendance(body: Form, account: AccountRow, action: string) {
   const id = text(body,"id","shift reference",100);
-  if (account.role === "client") throw new CareError("Attendance is available to assigned staff and administrators.",403);
+  if (account.role !== "staff" && account.role !== "admin" && !(account.role === "accountant" && action === "record-payout")) {
+    throw new CareError("Access denied for this attendance action.",403);
+  }
   let result: D1Result;
   if (action === "clock-in" && account.role === "staff") {
     result = await db.prepare(`
@@ -398,7 +439,7 @@ async function changeAttendance(body: Form, account: AccountRow, action: string)
       WHERE id=? AND staff_id=? AND status='Scheduled' AND attendance_status IN ('Sent','Checked in','Returned')
     `).bind(starts,ends,note,reference,summary,id,account.id).run();
   } else {
-    administrator(account);
+    if (action !== "record-payout" || account.role !== "accountant") administrator(account);
     if (action === "send-attendance") {
       result = await db.prepare(`
         UPDATE care_shifts SET attendance_status='Sent' WHERE id=? AND status='Scheduled' AND attendance_status='Not sent'
@@ -561,7 +602,83 @@ async function correctInvoice(body: Form, action: string) {
   }
 }
 
+async function saveVisitUpdate(body: Form, account: AccountRow) {
+  if (account.role !== "staff") throw new CareError("Only the assigned nurse can add a visit update.",403);
+  const shift = text(body,"id","visit reference",100);
+  const operation = text(body,"operation","entry reference",100);
+  const kind = choice(body,"kind","update type",visitUpdateKinds);
+  const at = localTime(text(body,"occurredAt","date and time",16));
+  if (at > new Date().toISOString()) throw new CareError("Enter a date and time on or before now.");
+  const corrects = text(body,"corrects","entry to correct",100,true);
+  const medicine = kind === "Medication" ? text(body,"medicine","medication name",160) : "";
+  const dose = kind === "Medication" ? text(body,"dose","dose",100) : "";
+  const route = kind === "Medication" ? text(body,"route","route",80) : "";
+  const outcome = kind === "Medication" ? choice(body,"outcome","outcome",medicationOutcomes) : "";
+  const note = text(body,"note","note or reason",1500,kind === "Medication" && outcome === "Given" && !corrects);
+  const result = await db.prepare(`
+    INSERT INTO visit_updates(id,shift_id,staff_id,occurred_at,kind,medicine,dose,route,outcome,note,corrects)
+    SELECT ?1,s.id,s.staff_id,?2,?3,?4,?5,?6,?7,?8,NULLIF(?9,'')
+    FROM care_shifts s
+    WHERE s.id=?10 AND s.staff_id=?11 AND s.status<>'Cancelled'
+      AND (s.booking_phase IS NULL OR s.booking_phase='Confirmed')
+      AND (
+        (?9='' AND substr(?2,1,16)>=substr(min(s.starts_at,COALESCE(s.check_in_at,s.starts_at)),1,16)
+          AND substr(?2,1,16)<=substr(max(s.ends_at,COALESCE(s.check_out_at,s.ends_at)),1,16))
+        OR (?9<>'' AND EXISTS(SELECT 1 FROM visit_updates u WHERE u.id=?9 AND u.shift_id=s.id AND u.kind=?3
+          AND (?2=u.occurred_at OR (?2>=min(s.starts_at,COALESCE(s.check_in_at,s.starts_at))
+            AND ?2<=max(s.ends_at,COALESCE(s.check_out_at,s.ends_at))))
+          AND NOT EXISTS(SELECT 1 FROM visit_updates c WHERE c.corrects=u.id)))
+      )
+    ON CONFLICT(id) DO NOTHING
+  `).bind(operation,at,kind,medicine,dose,route,outcome,note,corrects,shift,account.id).run();
+  if (!result.meta.changes) {
+    const existing = await db.prepare("SELECT id FROM visit_updates WHERE id=? AND shift_id=? AND staff_id=?")
+      .bind(operation,shift,account.id).first();
+    if (!existing) throw new CareError("Choose a time within your assigned visit, or reload to see the latest entries.",409);
+  }
+}
+
+async function changeStaffRequest(body: Form, account: AccountRow, action: string) {
+  if (action === "submit-staff-request") {
+    if (account.role !== "staff") throw new CareError("Only nurses can submit a staff request.",403);
+    const kind = choice(body,"kind","request type",staffRequestKinds);
+    const start = safeDate(text(body,"from",kind === "Leave" ? "first day of leave" : "resignation effective date",10));
+    const end = kind === "Leave" ? safeDate(text(body,"to","last day of leave",10)) : start;
+    if (start < today() || start > end) throw new CareError("Choose a valid date range starting today or later.");
+    const reason = text(body,"reason","reason",1500);
+    const saved = await db.prepare(`
+      INSERT INTO staff_requests(id,staff_id,kind,start_date,end_date,reason)
+      SELECT ?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM staff_requests
+        WHERE staff_id=? AND status IN ('Pending','Approved') AND
+          ((?='Resignation' AND kind='Resignation') OR
+           (?='Leave' AND kind='Leave' AND start_date<=? AND end_date>=?)))
+    `).bind(crypto.randomUUID(),account.id,kind,start,end,reason,account.id,kind,kind,end,start).run();
+    changed(saved,"You already have a pending or approved request for those dates.");
+    return;
+  }
+  const id = text(body,"id","staff request reference",100);
+  if (action === "withdraw-staff-request") {
+    if (account.role !== "staff") throw new CareError("Only the nurse who submitted this request can withdraw it.",403);
+    const saved = await db.prepare("UPDATE staff_requests SET status='Withdrawn' WHERE id=? AND staff_id=? AND status='Pending'").bind(id,account.id).run();
+    changed(saved,"This request is unavailable or has already been reviewed.");
+    return;
+  }
+  administrator(account);
+  const decision = choice(body,"decision","review decision",["Approved","Declined"]);
+  const note = text(body,"note","review note",1000,decision === "Approved");
+  const saved = await db.prepare(`
+    UPDATE staff_requests AS r SET status=?1,review_note=?2,reviewed_by=?3,reviewed_at=CURRENT_TIMESTAMP
+    WHERE id=?4 AND status='Pending' AND (?1='Declined' OR NOT EXISTS(
+      SELECT 1 FROM care_shifts s WHERE s.staff_id=r.staff_id AND s.status='Scheduled'
+        AND datetime(s.ends_at)>datetime(r.start_date,'-5 hours')
+        AND (r.kind='Resignation' OR datetime(s.starts_at)<datetime(r.end_date,'+19 hours'))
+    ))
+  `).bind(decision,note,account.id,id).run();
+  changed(saved,"This request was already reviewed or overlaps a scheduled visit. Resolve any overlapping visits before approving.");
+}
+
 const attendanceActions = new Set(["clock-in","clock-out","actual-times","send-attendance","cancel-shift","approve-attendance","return-attendance","record-payout"]);
+const staffRequestActions = new Set(["submit-staff-request","withdraw-staff-request","review-staff-request"]);
 
 export async function POST(request: Request) {
   try {
@@ -576,7 +693,10 @@ export async function POST(request: Request) {
     const body = object(value);
     const action = text(body,"action","action",60);
     if (action === "quote-response") await quoteResponse(body,account);
+    else if (action === "record-payment" && account.role === "accountant") await recordPayment(body);
     else if (attendanceActions.has(action)) await changeAttendance(body,account,action);
+    else if (action === "save-visit-update") await saveVisitUpdate(body,account);
+    else if (staffRequestActions.has(action)) await changeStaffRequest(body,account,action);
     else {
       administrator(account);
       switch (action) {

@@ -25,7 +25,7 @@ export async function careRates(publishedOnly = false) {
 }
 
 export async function carePlanFor(account: AccountRow, id: string): Promise<CarePlan | AdminCarePlan | null> {
-  if (account.role === "staff") return null;
+  if (account.role !== "client" && account.role !== "admin") return null;
   const admin = account.role === "admin";
   type Request = AdminCarePlan["request"];
   const request = await db.prepare(`
@@ -70,6 +70,9 @@ export async function carePlanFor(account: AccountRow, id: string): Promise<Care
       SELECT a.id,COALESCE(n.name,a.name) AS name,a.email,COALESCE(n.qualification,'') AS qualification
       FROM accounts a LEFT JOIN nurse_applications n ON n.account_id=a.id AND n.status='Approved'
       WHERE a.role='staff' AND NOT EXISTS (SELECT 1 FROM owner_access WHERE account_id=a.id)
+        AND NOT EXISTS (SELECT 1 FROM agency_privileged_roles WHERE account_id=a.id)
+        AND NOT EXISTS (SELECT 1 FROM staff_requests r WHERE r.staff_id=a.id AND r.kind='Resignation'
+          AND r.status='Approved' AND r.start_date<=date('now','+5 hours'))
       ORDER BY name COLLATE NOCASE,a.email
     `),
     db.prepare("SELECT service,unit,amount_minor,note,published FROM care_rates WHERE service=?").bind(request.service).first<CareRate>(),
@@ -122,7 +125,7 @@ export async function careInvoices(account: AccountRow) {
 }
 
 export async function careInvoiceFor(account: AccountRow, number: number): Promise<Invoice | null> {
-  if (account.role === "staff") return null;
+  if (account.role !== "client" && account.role !== "admin") return null;
   const record = await db.prepare(`
     SELECT ${invoiceFields},i.billing_area,i.billing_address,i.billing_phone,i.billing_email,i.billing_reference,
       i.discount_minor,i.items,i.note,i.void_reason,i.visit_details AS visit
@@ -138,7 +141,7 @@ export async function careInvoiceFor(account: AccountRow, number: number): Promi
 }
 
 export async function nursePayStatementFor(account:AccountRow,id:string) {
-  if (account.role === "client") return null;
+  if (account.role !== "staff" && account.role !== "admin") return null;
   return db.prepare(`
     SELECT s.id,r.service,r.area,s.starts_at,s.ends_at,s.check_in_at AS verified_in,s.check_out_at AS verified_out,
       s.visit_minutes,s.nurse_rate_minor,s.pay_minor,s.paid_at,s.pay_reference,s.approved_at,COALESCE(n.name,a.name) AS staff_name,

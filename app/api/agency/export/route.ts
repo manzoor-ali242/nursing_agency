@@ -1,9 +1,12 @@
 import { strToU8, zipSync } from "fflate";
 import { getChatGPTUser } from "@/app/chatgpt-auth";
 import { accountFor } from "@/lib/agency-server";
-import { modules } from "@/lib/agency";
+import { financeRegisterIds, modules } from "@/lib/agency";
 import { businessReports, csv, invoiceReports, priceListReport, registerReport, stockHistoryReport } from "@/lib/business-reports";
 import { karachiInput } from "@/lib/care";
+import { validMonth } from "@/lib/monthly-finance";
+import { monthlyFinance } from "@/lib/monthly-finance-server";
+import { monthlyWorkbook } from "@/lib/monthly-workbook";
 
 export const dynamic = "force-dynamic";
 
@@ -19,8 +22,17 @@ export async function GET(request: Request) {
   try {
     const user = await getChatGPTUser();
     const account = user && await accountFor(user);
-    if (account?.role !== "admin") return new Response("Access denied.",{ status: account ? 403 : 401,headers });
-    const id = new URL(request.url).searchParams.get("module");
+    const params = new URL(request.url).searchParams;
+    const id = params.get("module") ?? "";
+    if (account?.role !== "admin" && !(account?.role === "accountant" && (id === "monthly-accounts" || financeRegisterIds.includes(id)))) {
+      return new Response("Access denied.",{ status: account ? 403 : 401,headers });
+    }
+    if (id === "monthly-accounts") {
+      const month = params.get("month") ?? "";
+      if (!validMonth(month)) return new Response("Choose a valid report month.",{ status:400,headers });
+      const file = new Uint8Array(monthlyWorkbook(await monthlyFinance(month)));
+      return download(file,`hcs-monthly-accounts-${month}.xlsx`,"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    }
     if (id === "business-records") {
       const reports = await businessReports();
       const files = Object.fromEntries(Object.entries(reports).map(([id,report]) => [`hcs-${id}.csv`,strToU8(csv(report))]));

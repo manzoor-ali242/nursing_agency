@@ -16,10 +16,15 @@ export const portalWorkspaces = {
     icon: "shield",
     description: "Review applications, assign nurses, approve attendance and manage billing.",
   },
+  accountant: {
+    title: "Accountant portal",
+    icon: "wallet",
+    description: "Manage salaries, receipts, purchases, expenses and monthly reports.",
+  },
 } as const;
 
 export type PortalWorkspace = keyof typeof portalWorkspaces;
 
 export function portalForRole(role: Role): PortalWorkspace {
-  return role === "staff" ? "nurse" : role === "client" ? "family" : "admin";
+  return role === "staff" ? "nurse" : role === "client" ? "family" : role;
 }

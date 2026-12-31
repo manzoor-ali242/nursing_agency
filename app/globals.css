@@ -42,7 +42,7 @@ p{line-height:1.65}
 .button.icon-button{min-width:44px;padding:7px}
 .mobile-menu{display:none}
 .hero{min-height:505px;border-radius:26px;background:linear-gradient(120deg,#e0f4ef,#edf9f5);display:grid;grid-template-areas:"copy photo form";grid-template-columns:minmax(0,1.08fr) minmax(190px,1fr) minmax(256px,306px);align-items:center;gap:clamp(14px,1.9vw,27px);padding:clamp(19px,2.45vw,34px);overflow:hidden}
-.hero-photo{grid-area:photo;align-self:stretch;min-height:390px;border-radius:17px;background:#c7e4dd url('/home-nurse.webp') 76% 36%/cover no-repeat}
+.hero-photo{grid-area:photo;width:100%;aspect-ratio:.88;max-height:440px;border-radius:17px;background:#c7e4dd url('/home-nursing-team.webp') center 42%/cover no-repeat}
 .hero-copy{grid-area:copy;max-width:500px}
 .hero .request-card{grid-area:form;min-width:0}
 .eyebrow{font-size:.78rem;letter-spacing:.12em;font-weight:800;line-height:1.35;color:var(--deep)}
@@ -52,6 +52,12 @@ p{line-height:1.65}
 .hero-lede{max-width:365px;color:#34585b;line-height:1.7}
 .hero-actions{margin-top:25px;flex-wrap:wrap}
 .hero-actions .button{min-height:46px}
+.finance-toolbar{display:flex;flex-wrap:wrap;align-items:end;gap:14px}
+.finance-toolbar label{max-width:220px}
+.finance-search{max-width:320px}
+.intake-whatsapp{display:inline-block;margin-bottom:12px}
+.visit-log-entry{border-top:1px solid var(--line);padding-top:12px;overflow-wrap:anywhere}
+.visit-log-entry>.status{margin-inline-start:8px}
 .request-card{background:#fffffffa;border:1px solid #ffffff;border-radius:18px;box-shadow:0 14px 34px #104f4828;padding:20px;scroll-margin-top:14px}
 .request-title{display:flex;align-items:center;gap:10px}
 .request-title .icon-tile{height:35px;width:35px;border-radius:9px}
@@ -456,7 +462,6 @@ textarea{min-height:100px;resize:vertical}
 @media(max-width:1120px){
   .wrap{width:calc(100% - 64px)}
   .hero{grid-template-columns:minmax(0,1.04fr) minmax(165px,.9fr) minmax(245px,273px)}
-  .hero-photo{background-position:77% 32%}
   .hero-lede{max-width:310px}
   .trust-item{gap:8px}
   .trust-item .icon-tile{width:35px;height:35px}
@@ -469,7 +474,7 @@ textarea{min-height:100px;resize:vertical}
   .mobile-panel a{padding:9px 11px;border-radius:7px;font-weight:750}
   .mobile-panel a:hover{background:var(--pale)}
   .hero{grid-template-areas:"copy photo" "form form";grid-template-columns:minmax(0,1fr) minmax(0,.92fr);gap:16px;padding:20px}
-  .hero-photo{min-height:280px;background-position:73% 28%}
+  .hero-photo{aspect-ratio:1.2;background-position:center 40%}
   .hero .request-form{grid-template-columns:repeat(2,minmax(0,1fr))}
   .hero .request-form>.form-error{grid-column:1/-1}
   .request-card{padding:15px}
@@ -491,7 +496,7 @@ textarea{min-height:100px;resize:vertical}
   .brand strong{font-size:1rem}
   .brand small{font-size:.57rem}
   .hero{grid-template-areas:"copy" "photo" "form";grid-template-columns:minmax(0,1fr);align-items:stretch;padding:14px;min-height:0;border-radius:17px;gap:13px}
-  .hero-photo{height:clamp(210px,65vw,290px);min-height:0;background-position:75% 28%;border-radius:11px}
+  .hero-photo{height:clamp(210px,65vw,290px);background-position:center 37%;border-radius:11px}
   .hero .request-form{grid-template-columns:minmax(0,1fr)}
   .hero-copy{padding:12px 4px 8px}
   .hero h1{font-size:clamp(2rem,9vw,3.15rem);margin:14px 0}

@@ -6,6 +6,7 @@ import { services } from "@/lib/agency";
 import { pkr } from "@/lib/care";
 import { careRates } from "@/lib/care-server";
 import { equipmentListings } from "@/lib/agency-server";
+import { careWhatsAppUrl } from "@/lib/whatsapp";
 
 const phone = "+92 309 2505351";
 const phoneLink = "tel:+923092505351";
@@ -43,9 +44,9 @@ export default async function Home() {
           <p className="eyebrow hero-eyebrow"><span /> HOME HEALTHCARE IN KARACHI</p>
           <h1 id="hero-title">Professional care.<br /><em>Right at home.</em></h1>
           <p className="hero-lede">From skilled nursing to doctor visits and medical equipment, get the support your family needs in the comfort of home.</p>
-          <div className="hero-actions"><a className="button button-primary" href="#request">Request care</a><a className="button button-light" href={phoneLink}><Phone size={17} aria-hidden /> Call us</a></div>
+          <div className="hero-actions"><a className="button button-primary" href="#request">Request care</a><a className="button button-light" href={careWhatsAppUrl()} target="_blank" rel="noreferrer">Chat on WhatsApp</a></div>
         </div>
-        <div className="hero-photo" role="img" aria-label="Illustration of a home nurse in teal scrubs during a care visit" />
+        <div className="hero-photo" role="img" aria-label="A male and female home nurse standing together" />
         <CareRequest />
       </section>
       <section className="wrap trust" aria-label="About Health Care Station">

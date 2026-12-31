@@ -54,6 +54,7 @@ export async function GET(request:Request) {
   try {
     const account = await signedIn();
     const query = new URL(request.url).searchParams;
+    if (account.role === "accountant") throw new NurseDocumentError("Application not found.",404);
     if (query.has("file")) {
       const file = await nurseDocumentFor(documentId(query.get("file")),account);
       if (!file) throw new NurseDocumentError("Document not found.",404);
@@ -71,7 +72,7 @@ export async function PUT(request:Request) {
   try {
     requireSameOrigin(request);
     const account = await signedIn();
-    if (account.role === "admin") throw new NurseDocumentError("Use a nurse account to submit an application.",403);
+    if (account.role !== "client" && account.role !== "staff") throw new NurseDocumentError("Use a nurse account to submit an application.",403);
     if (!request.headers.get("content-type")?.toLowerCase().startsWith("multipart/form-data;")) {
       throw new NurseDocumentError("Choose a supported application form.",415);
     }

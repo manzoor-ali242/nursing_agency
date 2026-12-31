@@ -91,26 +91,31 @@ export const modules: Module[] = [
   { id: "invoices", name: "Billing & invoices", item: "invoice", icon: "receipt", description: "Record invoices and track collection status.", statuses: ["Draft", "Issued", "Part paid", "Paid", "Void"], fields: [
     { key: "name", label: "Invoice reference" }, { key: "client", label: "Client account" }, { key: "amount", label: "Total (PKR)", type: "number" }, { key: "due", label: "Due date", type: "date" }, { key: "notes", label: "Line items or billing notes", type: "textarea", optional: true },
   ] },
-  { id: "payments", name: "Payments & receipts", item: "payment", icon: "wallet", description: "Record customer collections and supplier payments.", statuses: ["Recorded", "Reconciled", "Reversed"], fields: [
-    { key: "name", label: "Receipt reference" }, { key: "party", label: "Payer or payee" }, { key: "amount", label: "Amount (PKR)", type: "number" }, { key: "date", label: "Payment date", type: "date" }, { key: "method", label: "Payment method" }, { key: "notes", label: "Linked invoice or payment notes", type: "textarea", optional: true },
+  { id: "payments", name: "Payments & receipts", item: "payment", icon: "wallet", description: "Record payments made outside the invoice, payroll, purchase and expense registers.", statuses: ["Recorded", "Reconciled", "Reversed"], fields: [
+    { key: "name", label: "Receipt reference" }, { key: "party", label: "Payer or payee" }, { key: "amount", label: "Amount (PKR)", type: "number" }, { key: "date", label: "Payment date", type: "date" }, { key: "method", label: "Payment method" }, { key: "direction", label: "Money movement", options: ["Money in", "Money out"], optional: true }, { key: "notes", label: "Linked invoice or payment notes", type: "textarea", optional: true },
   ] },
-  { id: "payroll", name: "Payroll", item: "payroll record", icon: "wallet", description: "Record staff pay and deductions.", statuses: ["Draft", "Approved", "Paid"], fields: [
-    { key: "name", label: "Staff name" }, { key: "date", label: "Period end", type: "date" }, { key: "gross", label: "Gross pay (PKR)", type: "number" }, { key: "deductions", label: "Deductions (PKR)", type: "number" }, { key: "notes", label: "Payroll notes", type: "textarea", optional: true },
+  { id: "payroll", name: "Salaries & payroll", item: "salary record", icon: "wallet", description: "Record salaries, bonuses and deductions. Record individual visit payments in Monthly accounts.", statuses: ["Draft", "Approved", "Paid"], fields: [
+    { key: "name", label: "Staff name" }, { key: "date", label: "Period end", type: "date" }, { key: "gross", label: "Gross pay (PKR)", type: "number" }, { key: "deductions", label: "Deductions (PKR)", type: "number" },
+    { key: "staffEmail", label: "Nurse portal email", type: "email", optional: true }, { key: "paidDate", label: "Actual payment date", type: "date", optional: true },
+    { key: "reference", label: "Transfer reference", optional: true }, { key: "notes", label: "Payroll notes", type: "textarea", optional: true },
   ] },
   { id: "purchases", name: "Purchases", item: "purchase", icon: "package", description: "Record purchases and supplier balances.", statuses: ["Ordered", "Received", "Paid", "Cancelled"], fields: [
     { key: "name", label: "Purchase reference" }, { key: "supplier", label: "Supplier" }, { key: "item", label: "Item or service" }, { key: "quantity", label: "Quantity", type: "number" }, { key: "amount", label: "Cost (PKR)", type: "number" }, { key: "date", label: "Purchase date", type: "date" },
+    { key: "paidDate", label: "Actual payment date", type: "date", optional: true },
   ] },
   { id: "expenses", name: "Expenses", item: "expense", icon: "receipt", description: "Record operating expenses and approval status.", statuses: ["Pending", "Approved", "Paid"], fields: [
-    { key: "name", label: "Expense description" }, { key: "amount", label: "Amount (PKR)", type: "number" }, { key: "date", label: "Expense date", type: "date" }, { key: "notes", label: "Category and payment notes", type: "textarea", optional: true },
+    { key: "name", label: "Expense description" }, { key: "amount", label: "Amount (PKR)", type: "number" }, { key: "date", label: "Expense date", type: "date" }, { key: "paidDate", label: "Actual payment date", type: "date", optional: true }, { key: "notes", label: "Category and payment notes", type: "textarea", optional: true },
   ] },
   { id: "ledger", name: "Accounts & ledger", item: "ledger entry", icon: "book", description: "Record manual debit and credit entries.", statuses: ["Draft", "Posted", "Reversed"], fields: [
     { key: "name", label: "Transaction reference" }, { key: "date", label: "Posting date", type: "date" }, { key: "debit", label: "Debit account" }, { key: "credit", label: "Credit account" }, { key: "amount", label: "Amount (PKR)", type: "number" }, { key: "notes", label: "Narration", type: "textarea", optional: true },
   ] },
 ];
 
-export type Role = "admin" | "staff" | "client";
-export type AccessGrant = { email: string; role: Exclude<Role, "admin">; created_at: string };
-export type RequestRow = { id: string; name: string; phone: string; area: string; city: string; patient_name: string; service: string; timing: string; status: string; quote_status?: string | null; internal_note?: string; created_at: string };
+export const financeRegisterIds = ["invoices", "payments", "payroll", "purchases", "expenses", "ledger"];
+export const roles = ["client", "staff", "admin", "accountant"] as const;
+export type Role = typeof roles[number];
+export type AccessGrant = { email: string; role: Role; created_at: string };
+export type RequestRow = { id: string; name: string; phone: string; area: string; city: string; patient_name: string; service: string; timing: string; status: string; quote_status?: string | null; internal_note?: string; created_at: string; whatsapp_status?: string };
 export type ReviewRow = { id: string; reviewer: string; staff: string; patient: string; address: string; review_date: string; signature: string; checks: { answer: string; note: string }[]; remarks: string; status: string; internal_note?: string; created_at: string };
 export type AgencyRecord = { id: string; status: string; detail: Record<string, string>; created_at: string; updated_at: string; revision?: number };
-export type AccountRow = { id: string; name: string; email: string; role: Role; created_at: string };
+export type AccountRow = { id: string; name: string; email: string; role: Role; created_at: string; is_owner?: number };

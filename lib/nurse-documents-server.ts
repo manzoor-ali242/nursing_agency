@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { all, db, nurseApplicationFor } from "@/lib/agency-server";
 import type { AccountRow } from "@/lib/agency";
-import { nurseAvailability, nurseDocumentLimit, nurseDocumentSlots, type NurseDocument, type NurseDocumentKind } from "@/lib/nurse-applications";
+import { nurseAvailability, nurseDocumentLimit, nurseDocumentSlots, type NurseApplication, type NurseDocument, type NurseDocumentKind } from "@/lib/nurse-applications";
 
 const bucket = (env as { NURSE_DOCUMENTS: R2Bucket }).NURSE_DOCUMENTS;
 const documentFields = "id,kind,media_type,size_bytes,status,added_at,reviewed_at";
@@ -110,21 +110,34 @@ async function discard(keys:string[]) {
   catch { console.warn("Unlinked nurse documents could not be removed from private storage."); }
 }
 
-function applicationWrite(account:AccountRow,body:Fields,revision:number,approved:boolean,token:string) {
+function bankFields(body:Fields,current:NurseApplication|null) {
+  if (!["bankName","bankHolder","bankAccount"].some(key => Object.hasOwn(body,key))) {
+    return [current?.bank_name ?? "",current?.bank_holder ?? "",current?.bank_account ?? ""];
+  }
+  const bank = field(body,"bankName","bank name",100,true);
+  const holder = field(body,"bankHolder","account holder name",140,true);
+  const account = field(body,"bankAccount","account number or IBAN",48,true).replace(/[\s-]/g,"").toUpperCase();
+  if ((bank || holder || account) && (!bank || !holder || !/^(?:\d{6,30}|PK\d{2}[A-Z]{4}[A-Z0-9]{16})$/.test(account))) {
+    throw new NurseDocumentError("Enter the bank name, account holder, and a valid account number or Pakistani IBAN.");
+  }
+  return [bank,holder,account];
+}
+
+function applicationWrite(account:AccountRow,body:Fields,revision:number,approved:boolean,token:string,bank:string[]) {
   if (approved) return db.prepare(`
-    UPDATE nurse_applications SET document_submission_token=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP
+    UPDATE nurse_applications SET document_submission_token=?,bank_name=?,bank_holder=?,bank_account=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP
     WHERE account_id=? AND revision=? AND status='Approved'
-  `).bind(token,account.id,revision);
+  `).bind(token,...bank,account.id,revision);
   const values = profileFields(body);
   if (revision === 0) return db.prepare(`
-    INSERT INTO nurse_applications(account_id,name,phone,area,qualification,experience,specialties,registration,availability,remarks,city,home_address,languages,document_submission_token)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(account_id) DO NOTHING
-  `).bind(account.id,...values,token);
+    INSERT INTO nurse_applications(account_id,name,phone,area,qualification,experience,specialties,registration,availability,remarks,city,home_address,languages,document_submission_token,bank_name,bank_holder,bank_account)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(account_id) DO NOTHING
+  `).bind(account.id,...values,token,...bank);
   return db.prepare(`
     UPDATE nurse_applications SET name=?,phone=?,area=?,qualification=?,experience=?,specialties=?,registration=?,
-      availability=?,remarks=?,city=?,home_address=?,languages=?,document_submission_token=?,status='Pending',revision=revision+1,updated_at=CURRENT_TIMESTAMP
+      availability=?,remarks=?,city=?,home_address=?,languages=?,document_submission_token=?,bank_name=?,bank_holder=?,bank_account=?,status='Pending',revision=revision+1,updated_at=CURRENT_TIMESTAMP
     WHERE account_id=? AND revision=? AND status IN ('Pending','Declined')
-  `).bind(...values,token,account.id,revision);
+  `).bind(...values,token,...bank,account.id,revision);
 }
 
 function documentWrite(accountId:string,token:string,change:DocumentChange) {
@@ -143,16 +156,17 @@ function documentWrite(accountId:string,token:string,change:DocumentChange) {
 }
 
 export async function saveNurseApplication(body:Fields,account:AccountRow,changes:DocumentChange[] = []) {
-  if (account.role === "admin") throw new NurseDocumentError("Use a nurse account to submit an application.",403);
+  if (account.role !== "client" && account.role !== "staff") throw new NurseDocumentError("Use a nurse account to submit an application.",403);
   const revision = integer(body.revision,0,Number.MAX_SAFE_INTEGER,"application revision");
   const current = await nurseApplicationFor(account.id);
   const approved = current?.status === "Approved";
-  if (revision !== (current?.revision ?? 0) || (approved && !changes.length)) {
+  if (revision !== (current?.revision ?? 0)) {
     throw new NurseDocumentError("This application has changed. Reload it to see its latest details.",409);
   }
   const token = crypto.randomUUID();
   const existing = changes.length ? await nurseDocuments(account.id) : [];
-  const statements = [applicationWrite(account,body,revision,approved,token),...changes.map(change => documentWrite(account.id,token,change))];
+  const bank = bankFields(body,current);
+  const statements = [applicationWrite(account,body,revision,approved,token,bank),...changes.map(change => documentWrite(account.id,token,change))];
   const staged:string[] = [];
   try {
     for (const { upload } of changes) {

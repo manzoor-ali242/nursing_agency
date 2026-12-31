@@ -17,6 +17,7 @@ function Status({ value }: { value: NurseApplicationStatus }) {
 
 function NurseReviewDocuments({ accountId }: { accountId:string }) {
   const [documents,setDocuments] = useState<NurseDocument[]>();
+  const [bank,setBank] = useState<{bank_name:string;bank_holder:string;bank_account:string}>();
   const [error,setError] = useState("");
   const [pending,setPending] = useState("");
   const [refresh, setRefresh] = useState(0);
@@ -24,9 +25,10 @@ function NurseReviewDocuments({ accountId }: { accountId:string }) {
   useEffect(() => {
     const controller = new AbortController();
     fetch("/api/nurse-documents?account="+encodeURIComponent(accountId),{ cache:"no-store",signal:controller.signal }).then(async response => {
-      const result = await response.json() as { documents:NurseDocument[];error?:string };
+      const result = await response.json() as { documents:NurseDocument[];profile?:typeof bank;error?:string };
       if (!response.ok) throw new Error(result.error ?? "The documents could not be loaded.");
       setDocuments(result.documents);
+      setBank(result.profile);
     }).catch(error => {
       if (!controller.signal.aborted) setError(error.message);
     });
@@ -53,11 +55,20 @@ function NurseReviewDocuments({ accountId }: { accountId:string }) {
 
   function reload() {
     setDocuments(undefined);
+    setBank(undefined);
     setError("");
     setRefresh(value => value + 1);
   }
 
   return <section className="nurse-review-documents">
+    {bank && <details className="care-edit">
+      <summary>Bank details for payroll</summary>
+      {bank.bank_account ? <dl className="record-details">
+        <div><dt>Bank</dt><dd>{bank.bank_name}</dd></div>
+        <div><dt>Account holder</dt><dd>{bank.bank_holder}</dd></div>
+        <div><dt>Account number or IBAN</dt><dd>{bank.bank_account}</dd></div>
+      </dl> : <p className="muted">The applicant has not added a bank account.</p>}
+    </details>}
     <div className="nurse-documents-heading"><h3>Private documents</h3><a className="text-link" href={pnmcRegisterUrl} target="_blank" rel="noopener noreferrer">Open official PNMC register</a></div>
     <p className="muted">Check current registration in the official register when reviewing nursing credentials.</p>
     {error && <div className="panel-error"><p className="form-error" role="alert">{error}</p><button type="button" className="button button-light" onClick={reload}>Reload documents</button></div>}

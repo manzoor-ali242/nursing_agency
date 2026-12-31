@@ -7,13 +7,13 @@ import { nurseAvailability,nurseDocumentLimit,nurseDocumentSlots,nurseDocumentUr
   type NurseApplication,type NurseDocument,type NurseDocumentKind } from "@/lib/nurse-applications";
 
 type ApplicationData = { profile:NurseApplication|null; documents:NurseDocument[] };
-type Draft = Record<"name"|"phone"|"area"|"city"|"homeAddress"|"languages"|"qualification"|"experience"|"specialties"|"registration"|"availability"|"remarks",string>;
+type Draft = Record<"name"|"phone"|"area"|"city"|"homeAddress"|"languages"|"qualification"|"experience"|"specialties"|"registration"|"availability"|"remarks"|"bankName"|"bankHolder"|"bankAccount",string>;
 type DraftDocuments = Partial<Record<NurseDocumentKind,File|"remove">>;
 
 const steps = [
   { navigation:"Contact",title:"Your contact details",description:"The care team will use these details to contact you about your application." },
   { navigation:"Experience",title:"Your nursing experience",description:"Share your qualifications and the shifts you can take." },
-  { navigation:"Documents",title:"Upload your documents",description:"Add clear copies of any documents you want the administrator to review." },
+  { navigation:"Documents & bank",title:"Documents and payment details",description:"Add documents for review and an account for payroll if you have one." },
   { navigation:"Review",title:"Review your application",description:"Check your details and attachments before sending them to the agency." },
 ];
 
@@ -24,6 +24,7 @@ function makeDraft(profile:NurseApplication|null,name:string):Draft {
     qualification:profile?.qualification ?? "",experience:profile ? String(profile.experience) : "",
     specialties:profile?.specialties ?? "",registration:profile?.registration ?? "",
     availability:profile?.availability ?? "",remarks:profile?.remarks ?? "",
+    bankName:profile?.bank_name ?? "",bankHolder:profile?.bank_holder ?? "",bankAccount:profile?.bank_account ?? "",
   };
 }
 
@@ -122,6 +123,9 @@ function ApplicationWizard({ email,name,data,saved,reload }:{
   const heading = useRef<HTMLHeadingElement>(null);
   const previousStep = useRef(step);
   const hasChanges = Object.values(changes).some(value => value !== undefined);
+  const bankChanged = draft.bankName !== (data.profile?.bank_name ?? "") ||
+    draft.bankHolder !== (data.profile?.bank_holder ?? "") || draft.bankAccount !== (data.profile?.bank_account ?? "");
+  const bankStarted = Boolean(draft.bankName || draft.bankHolder || draft.bankAccount);
 
   useEffect(() => {
     if (previousStep.current !== step) heading.current?.focus();
@@ -139,7 +143,7 @@ function ApplicationWizard({ email,name,data,saved,reload }:{
   async function next(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (step < steps.length-1) { setStep(step+1); return; }
-    if (busy || (approved && !hasChanges)) return;
+    if (busy || (approved && !hasChanges && !bankChanged)) return;
     setBusy(true);
     setError("");
     setStale(false);
@@ -161,20 +165,20 @@ function ApplicationWizard({ email,name,data,saved,reload }:{
         setStale(response.status === 409);
         throw new Error(result.error ?? "The application could not be saved.");
       }
-      saved(result,approved ? "Your document changes were saved for review." : "Your nursing application was sent to the agency.");
+      saved(result,approved ? "Your profile changes were saved." : "Your nursing application was sent to the agency.");
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "The application could not be saved.");
     } finally { setBusy(false); }
   }
 
-  const submitLabel = approved ? "Save document changes" : data.profile?.status === "Declined" ? "Resubmit application" :
+  const submitLabel = approved ? "Save profile changes" : data.profile?.status === "Declined" ? "Resubmit application" :
     data.profile ? "Save and send for review" : "Submit application";
 
   return <div className="nurse-wizard-layout">
     {data.profile && <div className="portal-card application-status">
       <span className={`status status-${approved ? "green" : data.profile.status === "Declined" ? "red" : "amber"}`}>{data.profile.status}</span>
-      <p>{approved ? "Your application was approved. You can update your documents here." : data.profile.status === "Declined" ? "You can update your details and apply again." : "The agency is reviewing your application."}</p>
-      {approved && step !== 2 && <button type="button" className="text-link inline-button" disabled={busy} onClick={() => setStep(2)}>Manage documents</button>}
+      <p>{approved ? "Your application was approved. You can update your documents and payment details here." : data.profile.status === "Declined" ? "You can update your details and apply again." : "The agency is reviewing your application."}</p>
+      {approved && step !== 2 && <button type="button" className="text-link inline-button" disabled={busy} onClick={() => setStep(2)}>Edit documents or bank details</button>}
     </div>}
     <form className="portal-card nurse-wizard" onSubmit={next} aria-busy={busy}>
       <nav aria-label="Application steps"><ol className="nurse-steps">
@@ -215,12 +219,22 @@ function ApplicationWizard({ email,name,data,saved,reload }:{
           <section className="nurse-document-group"><h3>Identity documents <span className="optional">(optional)</span></h3>{nurseDocumentSlots.filter(entry => entry.kind.startsWith("cnic")).map(entry =>
             <DocumentSlot key={entry.kind} slot={entry} stored={slot(entry.kind)} change={changes[entry.kind]} disabled={busy} onChange={value => setChanges(current => ({ ...current,[entry.kind]:value }))} />
           )}</section>
+          <section className="nurse-document-group">
+            <h3>Bank details <span className="optional">(optional)</span></h3>
+            <p className="muted">Enter an account for payroll. Your details are visible to agency administrators.</p>
+            <div className="fields-grid">
+              <label>Bank name<input name="bankName" maxLength={100} required={bankStarted} value={draft.bankName} onChange={event => update("bankName",event.target.value)} /></label>
+              <label>Account holder<input name="bankHolder" maxLength={140} required={bankStarted} value={draft.bankHolder} onChange={event => update("bankHolder",event.target.value)} /></label>
+              <label>Account number or Pakistani IBAN<input name="bankAccount" autoComplete="off" maxLength={48} required={bankStarted} value={draft.bankAccount} onChange={event => update("bankAccount",event.target.value)} /></label>
+            </div>
+          </section>
         </>}
         {step === 3 && <div className="nurse-review-summary">
           <ApplicationDetails fields={draft} email={email}
             contactAction={<button type="button" className="text-link inline-button" disabled={busy} onClick={() => setStep(0)}>{approved ? "View" : "Edit"} contact</button>}
             experienceAction={<button type="button" className="text-link inline-button" disabled={busy} onClick={() => setStep(1)}>{approved ? "View" : "Edit"} experience</button>} />
-          <section><header><h3>Documents</h3><button type="button" className="text-link inline-button" disabled={busy} onClick={() => setStep(2)}>Edit documents</button></header>
+          <section><header><h3>Documents and bank details</h3><button type="button" className="text-link inline-button" disabled={busy} onClick={() => setStep(2)}>Edit documents or bank details</button></header>
+            {draft.bankAccount && <p>{draft.bankName} · {draft.bankHolder} · ending {draft.bankAccount.replace(/\s/g,"").slice(-4)}</p>}
             <ul>{nurseDocumentSlots.map(entry => { const change = changes[entry.kind]; const stored = slot(entry.kind); return <li key={entry.kind}><span>{entry.label}</span>
               <span>{change instanceof File ? "Ready to upload" : change === "remove" ? "Will be removed" : stored ? <DocumentStatus status={stored.status} /> : "No file added"}</span></li>; })}</ul>
           </section>
@@ -229,7 +243,7 @@ function ApplicationWizard({ email,name,data,saved,reload }:{
       </div>
       <footer className="nurse-wizard-footer">
         {step > 0 && <button type="button" className="button button-light" disabled={busy} onClick={() => setStep(step-1)}>Back</button>}
-        <button type="submit" className="button button-primary" disabled={busy || (step === 3 && approved && !hasChanges)}>{busy ? "Saving application…" : step === 3 ? submitLabel : "Continue"}</button>
+        <button type="submit" className="button button-primary" disabled={busy || (step === 3 && approved && !hasChanges && !bankChanged)}>{busy ? "Saving application…" : step === 3 ? submitLabel : "Continue"}</button>
       </footer>
     </form>
   </div>;
@@ -280,6 +294,7 @@ export function NurseProfilePanel({ email,name,staff }:{ email:string; name:stri
       </div>
       <div className="nurse-review-summary">
         <ApplicationDetails fields={makeDraft(profile,name)} email={email} />
+        <section><h3>Bank details</h3><p>{profile.bank_account ? `${profile.bank_name} · ${profile.bank_holder} · ending ${profile.bank_account.slice(-4)}` : "No bank account added."}</p></section>
         <section><header><h3>Documents you submitted</h3></header><ul>
           {nurseDocumentSlots.map(entry => {
             const document = data.documents.find(item => item.kind === entry.kind);
@@ -290,7 +305,7 @@ export function NurseProfilePanel({ email,name,staff }:{ email:string; name:stri
         </ul></section>
       </div>
       <div className="care-actions">
-        <button type="button" className="button button-light" onClick={() => setEditing(true)}>{approved ? "Manage documents" : profile.status === "Declined" ? "Edit and resubmit" : "Edit application"}</button>
+        <button type="button" className="button button-light" onClick={() => setEditing(true)}>{approved ? "Edit documents or bank details" : profile.status === "Declined" ? "Edit and resubmit" : "Edit application"}</button>
         {approved && !staff && <a className="button button-primary" href="/portal/nurse">Open assignments</a>}
       </div>
     </section>

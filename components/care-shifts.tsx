@@ -3,6 +3,7 @@
 import { MapPin, Phone } from "lucide-react";
 import { useEffect, useState } from "react";
 import { readAgency } from "@/lib/agency-client";
+import { VisitUpdates } from "@/components/staff-work";
 import { careDate, careLocation, careTime, karachiInput, pkr, visitAmount, visitLength, workedMinutes, type AttendanceRow, type NurseShift, type PrivateShift } from "@/lib/care";
 import { CareSection, Feedback, formValues, StatusBadge, useCareAction, useCareResource, type CareActions } from "@/components/care-ui";
 
@@ -52,6 +53,7 @@ export function AdminShift({ shift, actions, context }: { shift: PrivateShift & 
     {shift.visit_address && <p><strong>Visit address</strong> {shift.visit_address}</p>}
     <TimeRecord shift={shift} />
     {shift.instructions && <p className="muted"><strong>Nurse instructions</strong> {shift.instructions}</p>}
+    <VisitUpdates shift={shift.id} editable={false} />
     {current && (attendance === "Not sent" || attendance === "Sent") && <div className="care-actions">
       {!awaiting && attendance === "Not sent" && <button type="button" disabled={busy} className="button button-primary" onClick={() => void perform("send-attendance",{ id: shift.id },"Attendance was sent to the nurse’s portal.")}>Send attendance</button>}
       <button type="button" disabled={busy} className="button button-light" onClick={() => void perform("cancel-shift",{ id: shift.id },"Shift cancelled.")}>{shift.booking_phase ? "Cancel visit" : "Cancel shift"}</button>
@@ -143,6 +145,7 @@ function NurseVisitCard({ shift, actions }: { shift:NurseShift; actions:CareActi
     <TimeRecord shift={shift} />
     <PaySummary shift={shift} />
     <NurseShiftActions shift={shift} actions={actions} />
+    {shift.status !== "Cancelled" && <VisitUpdates shift={shift.id} editable />}
     {shift.attendance_status === "Approved" && <a className="text-link" href={`/portal/nurse-pay/${shift.id}`}>View my pay statement</a>}
   </article>;
 }

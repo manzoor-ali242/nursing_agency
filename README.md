@@ -18,15 +18,41 @@ node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0006_role_portals.sql
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0007_equipment_requests.sql
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0008_business_records.sql
+node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0009_client_trial.sql
 npm run dev
 ```
 
-Open **Portal** on the local server to choose **Admin portal**, **Nurse portal**, or **Family portal**. Each supports a separate local test sign-in. For local administrator setup, add `HCS_OWNER_SETUP_CODE=local-preview-only` to the ignored `.dev.vars` file before starting development. This code is for your local preview.
+Open **Portal** on the local server to choose the admin, nurse, family or accountant workspace. Each supports a separate local test sign-in. For an isolated client trial, add `HCS_OWNER_SETUP_CODE=adminaccessonly` to the ignored `.dev.vars` file before starting development. The code activates the first owner once. For a live agency site, configure a private setup code through the hosting secret manager.
 
 1. Sign in through `/portal/admin` and enter the code under **Administrator setup**. If the overview opens, setup is already complete.
 2. Sign out, open `/portal/nurse` and submit the application. The saved nursing profile shows the submitted personal and professional details and document statuses. Sign back in through the admin portal, then choose **Nurse applications → View application → Approve and assign Staff role**.
 3. Sign in through `/portal/family`. Submit **Request care** with the patient, contact, area, city, and full street address. It appears in **My requests** and in the admin’s **Care requests**.
-4. In the care plan, book an hourly visit or assign a fixed-fee shift. Reopen the nurse portal to see the assignment in **Assignments & hours**. Use **Earnings & invoices** for submitted invoices and approved pay.
+4. In the care plan, book an hourly visit or assign a fixed-fee shift. Reopen the nurse portal to see the assignment in **Visits & attendance**. Use **Earnings & invoices** for submitted invoices and approved pay.
+
+## Client trial
+
+1. Use **Users & access** in the owner account to grant the administrator or accountant role to the client's verified sign-in email. In local development, the accountant uses `accountant@sites.test`. The extra local administrator uses `second.admin@sites.test` and can sign in at `/signin-with-chatgpt?local_account=second_admin&return_to=%2Fportal%2Fadmin`. The owner can change or remove either role.
+2. Submit a sample nurse application with bank details. In the administrator's review dialog, open **Bank details for payroll** and approve the application. The applicant can update payment details from their saved profile. Use sample bank information for the trial.
+3. Submit a family care request and compare its reference in the family and administrator portals. **Message on WhatsApp** opens a draft with that reference. The visitor sends it from WhatsApp. Verify the chat opens to the agency's primary number before sharing the website.
+4. Assign a sample shift and send attendance. In **Visits & attendance**, the nurse checks in, records a care note or medication in **Daily care & medication**, checks out, and submits the visit. A correction keeps the original entry and shows it as superseded. The administrator can read the private log under the shift and approve the attendance. The nurse can submit and track leave or resignation in **Leave & resignations**. An approval that overlaps scheduled visits requires those visits to be resolved first.
+5. In **Salaries & payroll**, log salary, deductions, and the actual payment date. Use the nurse's verified portal email to show the salary in their **Earnings & invoices** and group it with that nurse's visit pay. The accountant can maintain finance records, review changes, and record approved visit payments. Use **Client collections** to look up an issued invoice number and record a partial or full payment. **Monthly accounts** shows total payments per nurse and downloads an editable Excel workbook with transactions, nurse payments and open visit pay. Save agency changes in the portal's finance registers. Excel edits stay in the downloaded file.
+
+The documentation for medication logs, role checks and the Excel format informed these flows. [CQC medicines records](https://www.cqc.org.uk/guidance-providers/adult-social-care/medicines-administration-records-adult-social-care) · [OWASP authorization guidance](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html) · [Microsoft SpreadsheetML format](https://learn.microsoft.com/en-us/office/open-xml/spreadsheet/structure-of-a-spreadsheetml-document)
+
+### Automatic WhatsApp alerts
+
+Every request saves in the admin dashboard. To also alert the agency's WhatsApp inbox, configure the following server-side bindings with the agency's Meta WhatsApp Business Cloud API credentials.
+
+| Setting | Value |
+| --- | --- |
+| `HCS_WHATSAPP_API_VERSION` | A supported Graph API version such as `v27.0` |
+| `HCS_WHATSAPP_PHONE_ID` | Meta phone number ID for the sending business number |
+| `HCS_WHATSAPP_TOKEN` | Server secret with WhatsApp messaging permission |
+| `HCS_WHATSAPP_NOTIFY_TO` | Opted-in agency inbox, international digits only |
+| `HCS_WHATSAPP_TEMPLATE` | Approved template with one body variable for the request reference |
+| `HCS_WHATSAPP_LANGUAGE` | Approved template language, defaults to `en_US` |
+
+Use a template such as `New website care request {{1}}. Open the admin portal to review it.` The admin list shows whether the provider accepted the alert. A rejected alert can be retried from the request list. Acceptance confirms receipt by Meta's API. [Meta WhatsApp Cloud API](https://developers.facebook.com/documentation/business-messaging/whatsapp/overview/) · [WhatsApp Business Messaging Policy](https://whatsappbusiness.com/policy/) · [WhatsApp click to chat](https://faq.whatsapp.com/5913398998672934)
 
 ## Care booking, attendance and billing
 
@@ -62,7 +88,7 @@ The administrator sees searchable application cards under **Nurse applications**
 - **Care requests** includes **Copy family intake link**. The form requires the requester’s phone, the person receiving care, their relationship, city, area and full visit or delivery address. Families can add a landmark or care needs. Signed-in families see their intake, quotes, and invoices in their own portal. For a guest request, the administrator verifies the family and links their portal account. If an earlier request lacks a street address, confirm it with the family and add it to the care plan before issuing a new quote or invoice.
 - **Equipment & inventory** lets the owner create items from a template or from scratch. Each record holds its SKU, category, model, warehouse location, stock, public description, and sale and rental pricing in PKR. The public catalogue shows published records with available stock and equipment guides for enquiries.
 - **Nursing staff** stores employment dates, contact details, availability and credentials. A saved profile shows visit history, verified time and payment for the matching email. The nurse can see their own agency start date, assignments, attendance and earnings.
-- **Users & access** lets the single owner preassign a family or staff role by verified sign-in email, revoke a pending grant, or change an existing role. Share the portal link with the person after adding access.
+- **Users & access** lets the owner grant family, nurse, administrator or accountant access by verified sign-in email, revoke a pending grant, or change an existing role. Share the portal link with the person after adding access.
 
 - The review screen links to PNMC's professional register for checking current registration. An uploaded licence or CNIC copy is supporting evidence for a manual review. [PNMC nursing register](https://online.pnmc.gov.pk/track/nursing-professional) · [NADRA identity verification services](https://www.nadra.gov.pk/verification)
 - Files use permitted extensions and signature checks, size limits, generated storage keys and authenticated downloads. Certificate and identity files are delivered as downloads. The test environment should use sample files without real identity information. [OWASP file upload guidance](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html)
@@ -87,4 +113,4 @@ Karachi providers list both purchase and rental, with different billing periods 
 
 The equipment guide draws on Karachi catalogues that include powered and manual beds, mobility aids, respiratory equipment, monitoring and home-care accessories. [Ansha Healthcare catalogue](https://anshahealthcare.com/medical-equipment) · [Shifa Home Health Care equipment](https://shifahomehealthcare.org/medical-equipment-rent-and-purchase/) · [Aga Khan University Hospital home health services](https://hospitals.aku.edu/pakistan/health-solutions/Documents/AKUH%20Medical%20Tourism%20-%20Brochure%20-%20May%202025.pdf#page=111)
 
-The branding and service information come from the supplied Health Care Station material. The homepage uses an illustrative nurse photograph generated with the built-in image tool.
+The branding and service information come from the supplied Health Care Station material. The homepage uses an illustrative photograph of two nurses generated with the built-in image tool.

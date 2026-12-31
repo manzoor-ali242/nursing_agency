@@ -12,20 +12,28 @@ export const ownerSetupCode = runtime.HCS_OWNER_SETUP_CODE;
 export async function accountFor(user: ChatGPTUser) {
   const email = user.email.trim().toLowerCase();
   const name = user.fullName?.trim().slice(0, 100) || email;
-  const [, , account] = await db.batch<AccountRow>([
+  const [, , , account] = await db.batch<AccountRow>([
     db.prepare(`
       INSERT INTO accounts(id,email,name,role)
-      VALUES(?1,?2,?3,COALESCE((SELECT role FROM agency_access_grants WHERE email=?2),'client'))
+      VALUES(?1,?2,?3,COALESCE((SELECT role FROM agency_access_grants WHERE email=?2 AND role IN ('client','staff')),'client'))
       ON CONFLICT(id) DO UPDATE SET email=excluded.email,name=excluded.name,
-        role=COALESCE((SELECT role FROM agency_access_grants WHERE email=?2 AND
+        role=COALESCE((SELECT role FROM agency_access_grants WHERE email=?2 AND role IN ('client','staff') AND
           NOT EXISTS(SELECT 1 FROM owner_access WHERE account_id=?1)),accounts.role)
       WHERE accounts.email<>excluded.email OR accounts.name<>excluded.name
         OR EXISTS(SELECT 1 FROM agency_access_grants WHERE email=?2)
     `).bind(user.userId,email,name),
+    db.prepare(`
+      INSERT INTO agency_privileged_roles(account_id,role)
+      SELECT ?1,role FROM agency_access_grants WHERE email=?2 AND role IN ('admin','accountant')
+        AND NOT EXISTS(SELECT 1 FROM owner_access WHERE account_id=?1)
+      ON CONFLICT(account_id) DO UPDATE SET role=excluded.role
+    `).bind(user.userId,email),
     db.prepare("DELETE FROM agency_access_grants WHERE email=?").bind(email),
     db.prepare(`
-      SELECT a.id,a.email,a.name,a.created_at,CASE WHEN o.account_id IS NOT NULL THEN 'admin' ELSE a.role END AS role
-      FROM accounts a LEFT JOIN owner_access o ON a.id=o.account_id WHERE a.id=?
+      SELECT a.id,a.email,a.name,a.created_at,o.account_id IS NOT NULL AS is_owner,
+        CASE WHEN o.account_id IS NOT NULL THEN 'admin' ELSE COALESCE(p.role,a.role) END AS role
+      FROM accounts a LEFT JOIN owner_access o ON a.id=o.account_id
+      LEFT JOIN agency_privileged_roles p ON p.account_id=a.id WHERE a.id=?
     `).bind(user.userId),
   ]);
   return account.results[0] ?? null;
@@ -79,7 +87,7 @@ export async function reviewsFor(accountId?: string) {
 export async function nurseApplicationFor(accountId: string) {
   return db.prepare(`
     SELECT name,phone,area,qualification,experience,specialties,registration,availability,
-      remarks,city,home_address,languages,status,revision,submitted_at,updated_at
+      remarks,city,home_address,languages,bank_name,bank_holder,bank_account,status,revision,submitted_at,updated_at
     FROM nurse_applications WHERE account_id=?
   `).bind(accountId).first<NurseApplication>();
 }
@@ -93,6 +101,7 @@ export async function nurseApplicationList(params: URLSearchParams): Promise<Nur
     FROM nurse_applications AS n
     JOIN accounts AS a ON a.id=n.account_id
     LEFT JOIN owner_access AS o ON o.account_id=a.id
+    LEFT JOIN agency_privileged_roles AS p ON p.account_id=a.id
     WHERE (?1='' OR n.status=?1) AND (
       ?2='' OR instr(lower(n.name),?2)>0 OR instr(lower(n.area),?2)>0 OR
       instr(lower(n.qualification),?2)>0 OR instr(lower(n.specialties),?2)>0 OR instr(lower(n.city),?2)>0
@@ -105,7 +114,7 @@ export async function nurseApplicationList(params: URLSearchParams): Promise<Nur
   const rows = await all<AdminNurseApplication>(`
     SELECT n.account_id,n.name,n.phone,n.area,n.qualification,n.experience,n.specialties,n.registration,
       n.availability,n.remarks,n.city,n.home_address,n.languages,n.status,n.internal_note,n.revision,n.submitted_at,n.updated_at,
-      a.email,CASE WHEN o.account_id IS NOT NULL THEN 'admin' ELSE a.role END AS role,
+      a.email,CASE WHEN o.account_id IS NOT NULL THEN 'admin' ELSE COALESCE(p.role,a.role) END AS role,
       (SELECT COUNT(*) FROM nurse_documents d WHERE d.account_id=n.account_id) AS document_count,
       (SELECT d.id FROM nurse_documents d WHERE d.account_id=n.account_id AND d.kind='photo') AS photo_id
     ${criteria}

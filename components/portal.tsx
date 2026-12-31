@@ -8,7 +8,11 @@ import { CareInvoicesBoard,ServiceFeesBoard } from "@/components/care-billing";
 import { AttendanceBoard,StaffCareShifts,StaffWorkHistory } from "@/components/care-shifts";
 import { NurseApplicationsPanel } from "@/components/nurse-applications";
 import { NurseProfilePanel } from "@/components/nurse-profile-panel";
-import { modules, requestStatuses, reviewQuestions, reviewStatuses, type AccessGrant, type AccountRow, type AgencyRecord, type Field, type RequestRow, type ReviewRow } from "@/lib/agency";
+import { ClientCollections, FinanceHistory, MonthlyAccounts, MySalary } from "@/components/monthly-accounts";
+import { StaffRequests } from "@/components/staff-work";
+import { careWhatsAppUrl } from "@/lib/whatsapp";
+import { registerAmount } from "@/lib/monthly-finance";
+import { financeRegisterIds, modules, requestStatuses, reviewQuestions, reviewStatuses, type AccessGrant, type AccountRow, type AgencyRecord, type Field, type RequestRow, type ReviewRow } from "@/lib/agency";
 import { readAgency, saveAgency } from "@/lib/agency-client";
 import { portalWorkspaces, type PortalWorkspace } from "@/lib/portal";
 import { careDate, pkr, toMinor } from "@/lib/care";
@@ -26,9 +30,11 @@ const operational = [
   { id: "nurse-applications", name: "Nurse applications", icon: "badge" },
   ...modules.slice(3, 5).map(module => module.id === "assignments" ? { ...module,name:"Manual roster" } : module),
   { id: "care-attendance", name: "Care attendance", icon: "clock" },
+  { id: "staff-requests", name: "Leave & resignations", icon: "calendar" },
   ...modules.slice(5, 8),
 ];
 const financial = [
+  { id: "monthly-accounts", name: "Monthly accounts", icon: "dashboard" },
   { id: "service-fees", name: "Service fees", icon: "wallet" },
   { id: "care-invoices", name: "Client invoices", icon: "receipt" },
   ...modules.slice(8).map(module => module.id === "invoices" ? { ...module, name: "External invoice register" } : module),
@@ -38,14 +44,16 @@ const adminStart = [
   { id: "requests", name: "Care requests", icon: "clipboard" },
   { id: "reviews", name: "Client reviews", icon: "review" },
 ];
+const clientCollections = { id:"client-collections", name:"Client collections", icon:"receipt" };
 const adminEnd = [{ id: "users", name: "Users & access", icon: "shield" }];
 const clientMenu = [
   { id: "my-requests", name: "My requests", icon: "clipboard" }, { id: "my-invoices", name: "My invoices", icon: "receipt" },
   { id: "my-reviews", name: "My reviews", icon: "review" },
 ];
 const staffMenu = [
-  { id: "my-shifts", name: "Assignments & hours", icon: "calendar" },
+  { id: "my-shifts", name: "Visits & attendance", icon: "calendar" },
   { id: "my-pay", name: "Earnings & invoices", icon: "receipt" },
+  { id: "staff-requests", name: "Leave & resignations", icon: "calendar" },
 ];
 const nurseProfileNav = { id: "my-nurse-profile", name: "My nursing profile", icon: "badge" };
 const descriptions: Record<string, string> = {
@@ -60,8 +68,16 @@ const descriptions: Record<string, string> = {
   "my-invoices": "View issued invoices, payments and balances for your care.",
   "my-shifts": "See which family you’re visiting, where to go and how much time you have worked.",
   "my-pay": "Track your approved pay, recorded payments and visit statements.",
+  "staff-requests": "Review leave and resignation dates and track each decision.",
+  "monthly-accounts": "Track money in, money out and payments to nurses by month.",
+  "client-collections": "Record payments you received against issued client invoices.",
 };
-const dedicatedSections = new Set(["my-nurse-profile","my-pay","nurse-applications","care-attendance","service-fees","care-invoices","my-invoices"]);
+const dedicatedSections = new Set(["my-nurse-profile","my-pay","nurse-applications","care-attendance","service-fees","care-invoices","my-invoices","staff-requests","monthly-accounts","client-collections"]);
+const roleOptions = <><option value="client">Family / client</option><option value="staff">Nurse / staff</option><option value="admin">Administrator</option><option value="accountant">Accountant</option></>;
+const whatsAppStatus: Record<string,string> = {
+  Accepted:"Accepted by WhatsApp", Unavailable:"Automatic alert unavailable", Sending:"Sending",
+  Unconfirmed:"Acceptance unconfirmed", Rejected:"Alert rejected",
+};
 
 const dates = new Intl.DateTimeFormat("en-PK", { dateStyle: "medium", timeZone: "Asia/Karachi" });
 function dateLabel(value: string) {
@@ -69,7 +85,7 @@ function dateLabel(value: string) {
   return Number.isFinite(date.getTime()) ? dates.format(date) : value;
 }
 function badge(value: string) {
-  const status = value === "client" || value === "staff" || value === "admin" ? value[0].toUpperCase() + value.slice(1) : value;
+  const status = ["client","staff","admin","accountant"].includes(value) ? value[0].toUpperCase() + value.slice(1) : value;
   const color = ["Active", "Completed", "Paid", "Reviewed", "Approved", "Resolved", "Reconciled", "Present", "Available", "In stock", "Admin"].includes(status) ? "green"
     : status === "Out of stock" ? "red"
     : ["New", "Pending", "Follow-up", "Late", "On hold", "Onboarding", "Low stock"].includes(status) ? "amber" : "plain";
@@ -254,10 +270,10 @@ function Editor({ edit, module, admin, close, saved }: { edit: Edit; module?: Mo
         <p>Enter the email they will use to sign in. The role takes effect on their first sign-in, or immediately if they already have an account.</p>
         <div className="fields-grid">
           <label>Portal email<input name="email" type="email" required maxLength={180} /></label>
-          <label>Role<select name="role"><option value="client">Family / client</option><option value="staff">Nurse / staff</option></select></label>
+          <label>Role<select name="role">{roleOptions}</select></label>
         </div>
       </>}
-      {edit.type === "user" && <><p>{edit.record.name} <span className="muted">({edit.record.email})</span></p><label>Role<select name="role" defaultValue={edit.record.role}><option value="client">Client</option><option value="staff">Staff</option></select></label><p className="muted">Staff can view shifts assigned to their portal email. Clients can submit requests and reviews.</p></>}
+      {edit.type === "user" && <><p>{edit.record.name} <span className="muted">({edit.record.email})</span></p><label>Role<select name="role" defaultValue={edit.record.role}>{roleOptions}</select></label></>}
       {edit.type === "request" && <>
         <dl className="record-details"><div><dt>Reference</dt><dd>{edit.record.id.slice(0, 8).toUpperCase()}</dd></div><div><dt>Name</dt><dd>{edit.record.name}</dd></div><div><dt>Phone</dt><dd><a className="text-link" href={`tel:${edit.record.phone}`}>{edit.record.phone}</a></dd></div><div><dt>Area</dt><dd>{edit.record.area}</dd></div><div><dt>Service</dt><dd>{edit.record.service}</dd></div><div><dt>Timing</dt><dd>{edit.record.timing}</dd></div></dl>
         <label>Status<select name="status" defaultValue={edit.record.status}>{requestStatuses.map(status => <option key={status}>{status}</option>)}</select></label>
@@ -313,6 +329,11 @@ function Editor({ edit, module, admin, close, saved }: { edit: Edit; module?: Mo
       <summary>Work history for the saved profile</summary>
       {showHistory && <StaffWorkHistory recordId={edit.record.id} />}
     </details>}
+    {edit.type === "record" && edit.record && module && financeRegisterIds.includes(module.id) &&
+      <details className="care-edit staff-history" onToggle={event => { if (event.currentTarget.open) setShowHistory(true); }}>
+        <summary>Record change history</summary>
+        {showHistory && <FinanceHistory id={edit.record.id} fields={module.fields} />}
+      </details>}
   </dialog>;
 }
 
@@ -324,6 +345,7 @@ export function Portal({ signOut, workspace, account, canSetUp, initialSection }
   const [rows, setRows] = useState<Row[]>([]);
   const [grants, setGrants] = useState<AccessGrant[]>([]);
   const [grantBusy,setGrantBusy] = useState(false);
+  const [alertBusy,setAlertBusy] = useState("");
   const [counts, setCounts] = useState<Counts>();
   const [loading, setLoading] = useState(Boolean(initialSection));
   const [error, setError] = useState("");
@@ -382,9 +404,22 @@ export function Portal({ signOut, workspace, account, canSetUp, initialSection }
     }
   }
 
+  async function retryAlert(id: string) {
+    setAlertBusy(id);
+    setError("");
+    setNotice("");
+    try {
+      const { status } = await saveAgency<{status:string}>({ action:"retry-whatsapp",id });
+      await onSaved(whatsAppStatus[status] ?? status);
+    } catch (failure) {
+      setNotice(failure instanceof Error ? failure.message : "The WhatsApp alert could not be sent.");
+    } finally { setAlertBusy(""); }
+  }
+
   const admin = account.role === "admin" && workspace === "admin";
+  const accountant = account.role === "accountant" && workspace === "accountant";
   const module = modules.find(item => item.id === section);
-  const title = [...adminStart, ...operational, ...financial, ...adminEnd, ...clientMenu, ...staffMenu, nurseProfileNav].find(item => item.id === section)?.name ?? "Administrator setup";
+  const title = [...adminStart, ...operational, ...financial, ...adminEnd, ...clientMenu, ...staffMenu, nurseProfileNav, clientCollections].find(item => item.id === section)?.name ?? "Administrator setup";
   const inventoryRows = section === "inventory" ? rows.filter((row): row is AgencyRecord => "detail" in row) : [];
   const inventoryStats = inventoryRows.reduce((stats,row) => {
     const stock = stockStatus(row.detail,row.status);
@@ -406,17 +441,22 @@ export function Portal({ signOut, workspace, account, canSetUp, initialSection }
     const open = (label: string, value: Edit) => <button className="text-link inline-button" onClick={() => setEdit(value)}>{label}</button>;
     if (section === "requests" || section === "my-requests") {
       const requestRows = (filtered as RequestRow[]).map(row => [
-        <strong key="service">{row.service}</strong>, row.patient_name || row.name, [row.area,row.city].filter(Boolean).join(", "), dateLabel(row.created_at), badge(row.status),
+        <div key="service"><strong>{row.service}</strong><p className="muted">{row.id.slice(0,8).toUpperCase()}</p></div>,
+        row.patient_name || row.name, [row.area,row.city].filter(Boolean).join(", "), dateLabel(row.created_at), badge(row.status),
+        ...(admin ? [<div key="alert">{whatsAppStatus[row.whatsapp_status ?? "Unavailable"]}
+          {["Rejected","Unavailable"].includes(row.whatsapp_status ?? "") && <p><button type="button" className="text-link inline-button"
+            disabled={Boolean(alertBusy)} onClick={() => void retryAlert(row.id)}>Send alert</button></p>}
+        </div>] : []),
         <div className="care-row-actions" key="actions"><a className="text-link" href={`/portal/care/${row.id}`}>{!admin && row.quote_status === "Shared" && row.status !== "Closed" ? "Review quote" : "View care plan"}<span className="sr-only"> for {row.patient_name || row.name}</span></a>
           {admin && open("Update status",{ type:"request",record:row })}</div>,
       ]);
-      return <PageTable columns={["Service", "Person receiving care", "Location", "Received", "Status", "Details"]} rows={requestRows} message={search ? "No requests match your search." : "There are no care requests yet."} />;
+      return <PageTable columns={["Service", "Person receiving care", "Location", "Received", "Status", ...(admin ? ["WhatsApp alert"] : []), "Details"]} rows={requestRows} message={search ? "No requests match your search." : "There are no care requests yet."} />;
     }
     if (section === "reviews" || section === "my-reviews") {
       return <PageTable columns={["Staff member", "Reviewer", "Date", "Status", "Details"]} rows={(filtered as ReviewRow[]).map(row => [row.staff, row.reviewer, dateLabel(row.review_date), badge(row.status), open("View review", { type: "review", record: row })])} message={search ? "No reviews match your search." : "There are no reviews yet."} />;
     }
     if (section === "users") {
-      return <><PageTable columns={["Account", "Email", "Role", "Joined", "Access"]} rows={(filtered as AccountRow[]).map(row => [row.name, row.email, badge(row.role), dateLabel(row.created_at), row.role === "admin" ? "Site owner" : open("Change role", { type: "user", record: row })])} message="No accounts match your search." />
+      return <><PageTable columns={["Account", "Email", "Role", "Joined", "Access"]} rows={(filtered as AccountRow[]).map(row => [row.name, row.email, badge(row.role), dateLabel(row.created_at), row.is_owner ? "Site owner" : open("Change role", { type: "user", record: row })])} message="No accounts match your search." />
         {grants.length > 0 && <section className="pending-access"><h2>Awaiting sign-in</h2>
           <PageTable columns={["Email","Role","Added","Access"]} rows={grants.filter(grant => grant.email.includes(search.trim().toLowerCase())).map(grant => [
             grant.email,badge(grant.role),dateLabel(grant.created_at),
@@ -446,8 +486,10 @@ export function Portal({ signOut, workspace, account, canSetUp, initialSection }
         })} message={search || stockFilter ? "No equipment matches the selected filters." : "Add your first item to start tracking stock and prices."} />;
     }
     const visibleFields = module.fields.filter(field => field.type !== "textarea").slice(0, 4);
-    return <PageTable columns={[...visibleFields.map(field => field.label), "Status", "Details"]} rows={(filtered as AgencyRecord[]).map(row => [
-      ...visibleFields.map(field => field.type === "date" ? dateLabel(row.detail[field.key] || "") : (row.detail[field.key] || "—")), badge(row.status), open("Edit", { type: "record", record: row }),
+    return <PageTable columns={[...visibleFields.map(field => field.label), ...(module.id === "payroll" ? ["Net pay","Paid date"] : []), "Status", "Details"]} rows={(filtered as AgencyRecord[]).map(row => [
+      ...visibleFields.map(field => field.type === "date" ? dateLabel(row.detail[field.key] || "") : (row.detail[field.key] || "—")),
+      ...(module.id === "payroll" ? [pkr(registerAmount(row.detail.gross)-registerAmount(row.detail.deductions)),row.detail.paidDate ? dateLabel(row.detail.paidDate) : "—"] : []),
+      badge(row.status), open("Edit", { type: "record", record: row }),
     ])} message={search ? "No records match your search." : "There are no records in this register yet."} />;
   }
 
@@ -465,8 +507,9 @@ export function Portal({ signOut, workspace, account, canSetUp, initialSection }
           <NavGroup title="Care operations" items={operational} section={section} choose={choose} />
           <button className="finance-toggle" onClick={() => setFinance(!finance)} aria-expanded={finance}><AgencyIcon name="wallet" size={18} /> Finance<ChevronDown size={15} aria-hidden /></button>
           {finance && <NavGroup title="Finance records" items={financial} section={section} choose={choose} />}
-          <NavGroup title="Administration" items={adminEnd} section={section} choose={choose} />
-        </> : workspace === "nurse" ? <NavGroup title={roleLabel} items={account.role === "staff" ? [...staffMenu,nurseProfileNav] : [nurseProfileNav]} section={section} choose={choose} />
+          {Boolean(account.is_owner) && <NavGroup title="Administration" items={adminEnd} section={section} choose={choose} />}
+        </> : accountant ? <NavGroup title="Finance" items={[financial[0],clientCollections,...financial.filter(item => financeRegisterIds.includes(item.id))]} section={section} choose={choose} />
+          : workspace === "nurse" ? <NavGroup title={roleLabel} items={account.role === "staff" ? [...staffMenu,nurseProfileNav] : [nurseProfileNav]} section={section} choose={choose} />
           : workspace === "family" ? <NavGroup title={roleLabel} items={clientMenu} section={section} choose={choose} />
           : <a className="text-link" href="/portal">All care portals</a>}
       </aside>
@@ -483,7 +526,7 @@ export function Portal({ signOut, workspace, account, canSetUp, initialSection }
           {section === "nurse-applications" && admin && <CopyFormLink key={section} path="/portal/nurse?view=profile" label="Copy nurse application link" />}
           {section === "requests" && admin && <CopyFormLink key={section} path="/request-care" label="Copy family intake link" />}
           {section === "users" && admin && <><CopyFormLink key={section} path="/portal" label="Copy portal link" /><button className="button button-primary" onClick={() => setEdit({ type:"grant" })}><Plus size={17} aria-hidden /> Add portal access</button></>}
-          {section === "my-requests" && <><a className="button button-light" href="/equipment">Browse equipment</a><a className="button button-primary" href="/request-care"><Plus size={17} aria-hidden /> Request care</a></>}
+          {section === "my-requests" && <><a className="button button-light" href={careWhatsAppUrl()} target="_blank" rel="noreferrer">Chat on WhatsApp</a><a className="button button-light" href="/equipment">Browse equipment</a><a className="button button-primary" href="/request-care"><Plus size={17} aria-hidden /> Request care</a></>}
           {section === "my-reviews" && <button className="button button-primary" onClick={() => setEdit({ type: "review" })}><Plus size={17} aria-hidden /> Write a review</button>}
         </div></div>
         {canSetUp && <div className="portal-card setup-panel">
@@ -495,9 +538,12 @@ export function Portal({ signOut, workspace, account, canSetUp, initialSection }
         {section === "my-nurse-profile" && workspace === "nurse" ? <NurseProfilePanel email={account.email} name={account.name} staff={account.role === "staff"} />
         : section === "nurse-applications" && admin ? <NurseApplicationsPanel />
         : section === "care-attendance" && admin ? <AttendanceBoard />
+        : section === "staff-requests" && (admin || account.role === "staff") ? <StaffRequests admin={admin} />
+        : section === "monthly-accounts" && (admin || accountant) ? <MonthlyAccounts />
+        : section === "client-collections" && accountant ? <ClientCollections />
         : section === "service-fees" && admin ? <ServiceFeesBoard />
         : (section === "care-invoices" && admin) || (section === "my-invoices" && account?.role === "client") ? <CareInvoicesBoard key={section} admin={admin} />
-        : section === "my-pay" && account.role === "staff" ? <StaffCareShifts key={section} earnings />
+        : section === "my-pay" && account.role === "staff" ? <div className="care-stack"><MySalary /><StaffCareShifts key={section} earnings /></div>
         : section === "my-shifts" && account.role === "staff" ? <div className="care-stack"><StaffCareShifts key={section} />
           {!loading && rows.length > 0 && <section className="portal-card care-section"><h2>Other assigned shifts</h2>{table()}</section>}
         </div>

@@ -1,10 +1,11 @@
 "use client";
 
-import { CalendarDays, CheckCircle2, Menu, X } from "lucide-react";
+import { CalendarDays, CheckCircle2, Menu, MessageCircle, X } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { patientRelationships, services, timingOptions } from "@/lib/agency";
 import { pkr } from "@/lib/care";
 import { equipmentRate,maxEquipmentQuantity,maxRentalPeriods,type EquipmentChoice,type EquipmentMode } from "@/lib/equipment";
+import { careWhatsAppUrl } from "@/lib/whatsapp";
 
 export function HomeActions() {
   const [open, setOpen] = useState(false);
@@ -76,9 +77,12 @@ export function CareRequest({ standalone = false, initialService = "", selection
   return <div className="request-card" id="request">
     <div className="request-title"><span className="icon-tile"><CalendarDays size={21} strokeWidth={1.8} aria-hidden /></span><Heading>Request home care</Heading></div>
     {result ? <div className="request-success" role="status"><CheckCircle2 size={36} aria-hidden /><h3>Request received</h3><p>Our care team will call you to discuss availability and next steps. Keep your reference handy if you submitted as a guest.</p><p>Reference <strong>{result}</strong></p>
-      <div className="care-actions"><a className="button button-primary" href="/portal/family">Open family portal</a><button className="button button-light" type="button" onClick={() => { setResult(""); setContact(undefined); setDetails(undefined); setItems([]); }}>Send another request</button></div>
+      <div className="care-actions"><a className="button button-primary" href="/portal/family">Open family portal</a>
+        <a className="button button-light" href={careWhatsAppUrl(result)} target="_blank" rel="noreferrer"><MessageCircle size={16} aria-hidden /> Message on WhatsApp</a>
+        <button className="button button-light" type="button" onClick={() => { setResult(""); setContact(undefined); setDetails(undefined); setItems([]); }}>Send another request</button></div>
     </div> : <>
       <p className="request-intro">{contact && !standalone ? "Tell us who needs care and where the visit will take place." : "Share your details and our coordinators will call you."}</p>
+      {standalone && <a className="text-link intake-whatsapp" href={careWhatsAppUrl()} target="_blank" rel="noreferrer">Chat on WhatsApp</a>}
       <form onSubmit={submit} className="request-form" key={showContact ? "contact" : "details"}>
         {showContact && <>
           <label>Your full name<input name="name" autoComplete="name" placeholder="Your name" required maxLength={100} defaultValue={String(contact?.name ?? details?.name ?? "")} /></label>
