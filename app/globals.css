@@ -149,6 +149,7 @@ textarea{min-height:100px;resize:vertical}
 .signin-card p,.muted{color:var(--muted)}
 .signin-card .button{width:100%;margin-block:5px}
 .signin-card .text-link{font-size:.875rem}
+.signin-card .admin-password-form{width:100%}
 .portal-entry{background:radial-gradient(ellipse at 15% 15%,#def3ec 0,transparent 58%),var(--wash)}
 .portal-directory{padding-block:clamp(30px,7vw,88px)}
 .portal-directory-heading{max-width:680px;margin-bottom:clamp(22px,4vw,38px)}

@@ -8,7 +8,7 @@ The Vercel project builds the native Next.js app, signs users in through Auth0, 
 
 Connect the Vercel Marketplace integrations for Auth0 and Turso, and connect a private Blob store. Auth0 needs `AUTH0_DOMAIN`, `AUTH0_CLIENT_ID`, `AUTH0_CLIENT_SECRET`, `AUTH0_SECRET` and `APP_BASE_URL`. Use the public Vercel origin for `APP_BASE_URL` and register its `/auth/callback` URL and logout origin with Auth0. Sign-in requires a verified email. Turso supplies `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`. The private Blob connection provides its runtime credentials to the project.
 
-Set `HCS_OWNER_EMAIL` to the agency owner's verified sign-in email and `HCS_OWNER_SETUP_CODE` to the one-time activation code. Sign in to `/portal/admin` as that owner, activate the portal, and then invite the client's test administrators and accountant by email.
+Set `HCS_ADMIN_PASSWORD` as a production secret for password-only access at `/portal/admin`. The password opens the owner workspace. Use **Users & access** to grant additional individual accounts the administrator or accountant role. Administrators granted access by email can sign in through `/auth/login?returnTo=%2Fportal%2Fadmin`. Nurse, family and accountant accounts use verified email sign-in.
 
 Run the database migrations before the first deployment or after adding a migration. Use an ignored environment file for the linked production project's credentials.
 
@@ -37,10 +37,11 @@ node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0007_equipment_requests.sql
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0008_business_records.sql
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0009_client_trial.sql
+node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0010_admin_password.sql
 npm run dev
 ```
 
-Open **Portal** on the local server to choose the admin, nurse, family or accountant workspace. Each supports a separate local test sign-in. For an isolated client trial, add `HCS_OWNER_SETUP_CODE=adminaccessonly` to the ignored `.dev.vars` file before starting development. The code activates the first owner once. For a live agency site, configure a private setup code through the hosting secret manager.
+Open **Portal** on the local server to choose the admin, nurse, family or accountant workspace. Each supports a separate local test sign-in. To test the password-only admin form, set `HCS_ADMIN_PASSWORD` in the ignored `.dev.vars` file. The local account setup flow remains available through `HCS_OWNER_SETUP_CODE` when password-only access is disabled.
 
 1. Sign in through `/portal/admin` and enter the code under **Administrator setup**. If the overview opens, setup is already complete.
 2. Sign out, open `/portal/nurse` and submit the application. The saved nursing profile shows the submitted personal and professional details and document statuses. Sign back in through the admin portal, then choose **Nurse applications → View application → Approve and assign Staff role**.

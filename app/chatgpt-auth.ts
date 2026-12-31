@@ -1,12 +1,14 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { hostedUser, usesSitesAuth } from "#hcs-auth";
+import { passwordAdminUser } from "@/lib/admin-password";
 
 export type ChatGPTUser = {
   userId: string;
   displayName: string;
   email: string;
   fullName: string | null;
+  passwordAdmin?: true;
 };
 
 const USER_ID_HEADER = "oai-authenticated-user-id";
@@ -20,6 +22,8 @@ const SIGN_OUT_PATH = "/signout-with-chatgpt";
 const CALLBACK_PATH = "/callback";
 
 export async function getChatGPTUser(): Promise<ChatGPTUser | null> {
+  const admin = await passwordAdminUser();
+  if (admin) return admin;
   if (!usesSitesAuth) return hostedUser();
   const requestHeaders = await headers();
   const userId = requestHeaders.get(USER_ID_HEADER);

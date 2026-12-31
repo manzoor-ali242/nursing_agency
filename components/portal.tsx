@@ -337,8 +337,8 @@ function Editor({ edit, module, admin, close, saved }: { edit: Edit; module?: Mo
   </dialog>;
 }
 
-export function Portal({ signOut, workspace, account, canSetUp, initialSection }: {
-  signOut: string; workspace: PortalWorkspace; account: AccountRow; canSetUp: boolean; initialSection: string;
+export function Portal({ signOut, postSignOut, workspace, account, canSetUp, initialSection }: {
+  signOut: string; postSignOut?: boolean; workspace: PortalWorkspace; account: AccountRow; canSetUp: boolean; initialSection: string;
 }) {
   const [section, setSection] = useState(initialSection);
   const [revision, setRevision] = useState(0);
@@ -497,7 +497,8 @@ export function Portal({ signOut, workspace, account, canSetUp, initialSection }
     <header className="portal-header"><Brand /><div>
       <span className="portal-name">{account.name}</span>
       <a className="text-link portal-index-link" href="/portal">All portals</a>
-      <a className="button button-light" href={signOut} target="_top"><LogOut size={16} aria-hidden /> Sign out</a>
+      {postSignOut ? <form method="post" action={signOut}><button className="button button-light" type="submit"><LogOut size={16} aria-hidden /> Sign out</button></form>
+        : <a className="button button-light" href={signOut} target="_top"><LogOut size={16} aria-hidden /> Sign out</a>}
       <button className="button button-light icon-button portal-menu-toggle" aria-expanded={navigation} aria-controls="portal-nav" onClick={() => setNavigation(!navigation)} aria-label="Toggle portal navigation">{navigation ? <X size={20} /> : <Menu size={20} />}</button>
     </div></header>
     <div className="portal-body">
