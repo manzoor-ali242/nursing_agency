@@ -1,11 +1,12 @@
-import { env } from "cloudflare:workers";
+import { runtimeEnv } from "#hcs-runtime";
+import { usesSitesAuth } from "#hcs-auth";
 import type { ChatGPTUser } from "@/app/chatgpt-auth";
 import { modules, type AccountRow, type AgencyRecord, type ReviewRow } from "@/lib/agency";
 import { toMinor } from "@/lib/care";
 import { equipmentOffers, inventoryCategories, legacyEquipmentFields, rentalUnits, type EquipmentListing } from "@/lib/equipment";
 import { nurseApplicationPageSize, nurseApplicationStatuses, type AdminNurseApplication, type NurseApplication, type NurseApplicationList, type NurseApplicationStatus } from "@/lib/nurse-applications";
 
-const runtime = env as { DB: D1Database; HCS_OWNER_SETUP_CODE?: string };
+const runtime = runtimeEnv as { DB: D1Database; HCS_OWNER_SETUP_CODE?: string; HCS_OWNER_EMAIL?: string };
 export const db = runtime.DB;
 export const ownerSetupCode = runtime.HCS_OWNER_SETUP_CODE;
 
@@ -41,6 +42,12 @@ export async function accountFor(user: ChatGPTUser) {
 
 export async function hasOwner() {
   return Boolean(await db.prepare("SELECT account_id FROM owner_access WHERE slot=1").first());
+}
+
+export async function canClaimOwner(account: AccountRow) {
+  const ownerEmail = runtime.HCS_OWNER_EMAIL?.trim().toLowerCase();
+  return Boolean(ownerSetupCode && account.role === "client" &&
+    (ownerEmail ? ownerEmail === account.email : usesSitesAuth) && !(await hasOwner()));
 }
 
 export async function all<T>(query: string, ...args: (string | number)[]) {

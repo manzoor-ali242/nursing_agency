@@ -1,13 +1,13 @@
-import { env } from "cloudflare:workers";
+import { putStagedDocument, runtimeEnv, stagedDocumentUploads } from "#hcs-runtime";
 import { all, db, nurseApplicationFor } from "@/lib/agency-server";
 import type { AccountRow } from "@/lib/agency";
 import { nurseAvailability, nurseDocumentLimit, nurseDocumentSlots, type NurseApplication, type NurseDocument, type NurseDocumentKind } from "@/lib/nurse-applications";
 
-const bucket = (env as { NURSE_DOCUMENTS: R2Bucket }).NURSE_DOCUMENTS;
+const bucket = runtimeEnv.NURSE_DOCUMENTS;
 const documentFields = "id,kind,media_type,size_bytes,status,added_at,reviewed_at";
 type Fields = Record<string, unknown>;
 type Upload = { kind:NurseDocumentKind; file:File; type:NurseDocument["media_type"]; id:string };
-type DocumentChange = { kind:NurseDocumentKind; upload?:Upload };
+type DocumentChange = { kind:NurseDocumentKind; upload?:Upload; stagedPath?:string };
 
 export class NurseDocumentError extends Error {
   constructor(message:string, readonly status=400) { super(message); }
@@ -90,15 +90,44 @@ async function inspectFile(file:File,slot:(typeof nurseDocumentSlots)[number]):P
   return { kind:slot.kind,file,type,id:crypto.randomUUID() };
 }
 
-export async function applicationDocumentChanges(form:FormData):Promise<DocumentChange[]> {
+function stagePath(account:AccountRow, kind:NurseDocumentKind, id:string) {
+  return `nurse-staging/${encodeURIComponent(account.id)}/${kind}/${id}`;
+}
+
+export async function stageApplicationDocument(form:FormData,account:AccountRow) {
+  if (!stagedDocumentUploads) throw new NurseDocumentError("Staged uploads are unavailable.",404);
+  const slot = nurseDocumentSlots.find(entry => entry.kind === form.get("kind"));
+  const uploads = form.getAll("file");
+  const file = uploads[0];
+  if (!slot || uploads.length !== 1 || !(file instanceof File)) throw new NurseDocumentError("Choose one nursing document.");
+  const upload = await inspectFile(file,slot);
+  await putStagedDocument(stagePath(account,slot.kind,upload.id),await file.arrayBuffer(),upload.type);
+  return upload.id;
+}
+
+export async function applicationDocumentChanges(form:FormData, account:AccountRow):Promise<DocumentChange[]> {
   const changes:DocumentChange[] = [];
   for (const slot of nurseDocumentSlots) {
     const entries = form.getAll(slot.kind);
+    const references = form.getAll("staged_" + slot.kind);
     const remove = form.get("remove_" + slot.kind) === "yes";
-    if (entries.length > 1 || (entries.length && remove)) throw new NurseDocumentError(`Choose one action for ${slot.label.toLowerCase()}.`);
+    if (entries.length + references.length + Number(remove) > 1) throw new NurseDocumentError(`Choose one action for ${slot.label.toLowerCase()}.`);
     const entry = entries[0];
     if (entry instanceof File) changes.push({ kind:slot.kind,upload:await inspectFile(entry,slot) });
     else if (entry !== undefined) throw new NurseDocumentError("Invalid document upload.");
+    else if (references.length) {
+      const reference = references[0];
+      if (!stagedDocumentUploads || typeof reference !== "string" || !/^[a-f0-9-]{36}$/.test(reference)) {
+        throw new NurseDocumentError("Upload the document again.");
+      }
+      const path = stagePath(account,slot.kind,reference);
+      const staged = await bucket.get(path);
+      if (!staged || staged.size > nurseDocumentLimit) throw new NurseDocumentError("The upload expired. Upload the document again.",409);
+      const type = staged.httpMetadata?.contentType;
+      const extension = type === "image/png" ? "png" : type === "image/jpeg" ? "jpg" : "pdf";
+      const file = new File([await new Response(staged.body).arrayBuffer()], "document." + extension, { type });
+      changes.push({ kind:slot.kind,upload:await inspectFile(file,slot),stagedPath:path });
+    }
     else if (remove) changes.push({ kind:slot.kind });
   }
   return changes;
@@ -196,5 +225,10 @@ export async function saveNurseApplication(body:Fields,account:AccountRow,change
     throw new NurseDocumentError("This application has changed. Reload it to see its latest details.",409);
   }
   await discard(existing.filter(document => changes.some(change => change.kind === document.kind)).map(document => document.id));
-  return { profile:await nurseApplicationFor(account.id),documents:await nurseDocuments(account.id) };
+  const temporary = changes.flatMap(change => change.stagedPath ? [change.stagedPath] : []);
+  if (temporary.length) {
+    try { await bucket.delete(temporary); }
+    catch { console.warn("Temporary nursing uploads will expire."); }
+  }
+  return { profile:await nurseApplicationFor(account.id),documents:await nurseDocuments(account.id),stagedDocumentUploads };
 }

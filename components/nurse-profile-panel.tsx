@@ -6,7 +6,7 @@ import { careDate, careLocation } from "@/lib/care";
 import { nurseAvailability,nurseDocumentLimit,nurseDocumentSlots,nurseDocumentUrl,
   type NurseApplication,type NurseDocument,type NurseDocumentKind } from "@/lib/nurse-applications";
 
-type ApplicationData = { profile:NurseApplication|null; documents:NurseDocument[] };
+type ApplicationData = { profile:NurseApplication|null; documents:NurseDocument[]; stagedDocumentUploads?:boolean };
 type Draft = Record<"name"|"phone"|"area"|"city"|"homeAddress"|"languages"|"qualification"|"experience"|"specialties"|"registration"|"availability"|"remarks"|"bankName"|"bankHolder"|"bankAccount",string>;
 type DraftDocuments = Partial<Record<NurseDocumentKind,File|"remove">>;
 
@@ -150,12 +150,20 @@ function ApplicationWizard({ email,name,data,saved,reload }:{
     const form = new FormData();
     for (const [key,value] of Object.entries(draft)) form.append(key,value);
     form.append("revision",String(data.profile?.revision ?? 0));
-    for (const entry of nurseDocumentSlots) {
-      const change = changes[entry.kind];
-      if (change instanceof File) form.set(entry.kind,change);
-      else if (change === "remove") form.set("remove_" + entry.kind,"yes");
-    }
     try {
+      for (const entry of nurseDocumentSlots) {
+        const change = changes[entry.kind];
+        if (change instanceof File && data.stagedDocumentUploads) {
+          const file = new FormData();
+          file.set("kind",entry.kind);
+          file.set("file",change);
+          const upload = await fetch("/api/nurse-documents",{ method:"PATCH",body:file });
+          const result = await upload.json().catch(() => ({})) as { id?:string; error?:string };
+          if (!upload.ok || !result.id) throw new Error(result.error ?? `Could not upload ${entry.label.toLowerCase()}.`);
+          form.set("staged_" + entry.kind,result.id);
+        } else if (change instanceof File) form.set(entry.kind,change);
+        else if (change === "remove") form.set("remove_" + entry.kind,"yes");
+      }
       const response = await fetch("/api/nurse-documents",{ method:"PUT",body:form });
       if (!response.headers.get("content-type")?.includes("application/json")) {
         throw new Error(response.status === 413 ? "The upload is too large. Check each file is 4 MB or smaller." : "The application could not be saved. Please try again.");

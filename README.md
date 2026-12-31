@@ -2,6 +2,24 @@
 
 A Karachi home-care website with a request form, agency operations dashboard, client review form and staff shift portal.
 
+## Vercel deployment
+
+The Vercel project builds the native Next.js app, signs users in through Auth0, stores agency records in Turso SQLite, and stores nursing documents in a private Vercel Blob store. Vercel production uses its own database and user accounts. Use sample identities and documents in a client trial.
+
+Connect the Vercel Marketplace integrations for Auth0 and Turso, and connect a private Blob store. Auth0 needs `AUTH0_DOMAIN`, `AUTH0_CLIENT_ID`, `AUTH0_CLIENT_SECRET`, `AUTH0_SECRET` and `APP_BASE_URL`. Use the public Vercel origin for `APP_BASE_URL` and register its `/auth/callback` URL and logout origin with Auth0. Sign-in requires a verified email. Turso supplies `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`. The private Blob connection provides its runtime credentials to the project.
+
+Set `HCS_OWNER_EMAIL` to the agency owner's verified sign-in email and `HCS_OWNER_SETUP_CODE` to the one-time activation code. Sign in to `/portal/admin` as that owner, activate the portal, and then invite the client's test administrators and accountant by email.
+
+Run the database migrations before the first deployment or after adding a migration. Use an ignored environment file for the linked production project's credentials.
+
+```powershell
+npx vercel env pull .env.vercel.local --environment production
+node --env-file=.env.vercel.local scripts/migrate-vercel.mjs
+npm run build:vercel
+```
+
+The Auth0 and Turso settings are described in the provider documentation. [Auth0 Next.js setup](https://auth0.com/docs/quickstart/webapp/nextjs) · [Turso on Vercel](https://vercel.com/marketplace/tursocloud) · [Vercel private Blob](https://vercel.com/docs/vercel-blob#private-and-public-storage)
+
 ## Local development
 
 Use Node.js 22.13 or later. Install dependencies with `npm ci` and run `npm run build` to create the local Worker configuration. Apply the database migration before starting the development server.

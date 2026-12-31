@@ -1,0 +1,8 @@
+.dev.vars*
+.env*
+.wrangler
+.sites-runtime
+.vinext
+dist
+outputs
+work

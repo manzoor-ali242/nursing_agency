@@ -1,5 +1,6 @@
 import vinext from "vinext";
 import { defineConfig } from "vite";
+import { fileURLToPath } from "node:url";
 import { readExecutionProfile } from "./scripts/execution-profile.mjs";
 import { configureToolEnvironment } from "./scripts/tool-environment.mjs";
 import { sites } from "./scripts/vite/sites-vite-plugin";
@@ -16,6 +17,12 @@ export default defineConfig(async () => {
   const { cloudflare } = await import("@cloudflare/vite-plugin");
 
   return {
+    resolve: {
+      alias: [
+        { find: "#hcs-runtime", replacement: fileURLToPath(new URL("./lib/runtime-workers.ts",import.meta.url)) },
+        { find: "#hcs-auth", replacement: fileURLToPath(new URL("./lib/hosted-auth-workers.ts",import.meta.url)) },
+      ],
+    },
     server: {
       host: managedLinux ? "0.0.0.0" : "127.0.0.1",
       ...(managedLinux ? { allowedHosts: ["terminal.local"] } : {}),

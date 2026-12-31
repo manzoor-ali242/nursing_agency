@@ -4,7 +4,8 @@ import { chatGPTSignInPath, chatGPTSignOutPath, getChatGPTUser } from "@/app/cha
 import { AgencyIcon } from "@/components/agency-icon";
 import { Brand } from "@/components/brand";
 import { Portal } from "@/components/portal";
-import { accountFor, hasOwner, ownerSetupCode } from "@/lib/agency-server";
+import { accountFor, canClaimOwner } from "@/lib/agency-server";
+import { usesSitesAuth } from "#hcs-auth";
 import { localPreviewAccounts } from "@/lib/local-preview";
 import { portalForRole, portalWorkspaces } from "@/lib/portal";
 
@@ -32,7 +33,7 @@ export default async function WorkspacePage({ params, searchParams }: Props) {
   const user = await getChatGPTUser();
   const account = user && await accountFor(user);
   const signOut = chatGPTSignOutPath(returnTo);
-  const preview = process.env.NODE_ENV === "development";
+  const preview = usesSitesAuth && process.env.NODE_ENV === "development";
   if (!account) {
     const signIn = chatGPTSignInPath(returnTo);
     const localKey = workspace === "admin" ? "administrator" : workspace;
@@ -42,13 +43,14 @@ export default async function WorkspacePage({ params, searchParams }: Props) {
       <h1>{entry.title}</h1>
       <p>{profile ? "Sign in to complete your nursing application and view its review status." : entry.description}</p>
       <a className="button button-primary" href={local ? signIn + "&local_account=" + local.key : signIn} target="_top">
-        {local ? `Sign in as ${local.label.toLowerCase()}` : "Continue with ChatGPT"}
+        {local ? `Sign in as ${local.label.toLowerCase()}` : usesSitesAuth ? "Continue with ChatGPT" : "Sign in or create an account"}
       </a>
+      {!usesSitesAuth && <p className="muted">Verify your email to open the portal.</p>}
       {workspace === "family" && <a className="text-link" href="/request-care">Fill out a care request</a>}
       <a className="text-link" href="/portal">All care portals</a>
     </div></main>;
   }
-  const canSetUp = workspace === "admin" && account.role === "client" && Boolean(ownerSetupCode) && !(await hasOwner());
+  const canSetUp = workspace === "admin" && await canClaimOwner(account);
   const ownWorkspace = portalForRole(account.role);
   if (ownWorkspace !== workspace && !(workspace === "nurse" && account.role === "client") && !canSetUp) {
     return <main className="signin-page"><div className="signin-card">

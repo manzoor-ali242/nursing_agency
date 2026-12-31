@@ -1,7 +1,7 @@
-import { env } from "cloudflare:workers";
+import { runtimeEnv } from "#hcs-runtime";
 import { db } from "@/lib/agency-server";
 
-const config = env as {
+const config = runtimeEnv as {
   HCS_WHATSAPP_API_VERSION?: string;
   HCS_WHATSAPP_PHONE_ID?: string;
   HCS_WHATSAPP_TOKEN?: string;

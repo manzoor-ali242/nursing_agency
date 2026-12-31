@@ -1,5 +1,5 @@
 import { getChatGPTUser } from "@/app/chatgpt-auth";
-import { agencyCounts, accountFor, all, db, equipmentListings, hasOwner, nurseApplicationFor, nurseApplicationList, ownerSetupCode, recordsFor, reviewsFor } from "@/lib/agency-server";
+import { agencyCounts, accountFor, all, canClaimOwner, db, equipmentListings, nurseApplicationFor, nurseApplicationList, ownerSetupCode, recordsFor, reviewsFor } from "@/lib/agency-server";
 import { financeRegisterIds, modules, patientRelationships, requestStatuses, reviewQuestions, reviewStatuses, roles, services, timingOptions, type AccessGrant, type AccountRow, type Field, type RequestRow } from "@/lib/agency";
 import { karachiInput, toMinor } from "@/lib/care";
 import { nurseShifts } from "@/lib/care-server";
@@ -105,7 +105,7 @@ export async function GET(request: Request) {
       `,account.email) });
     }
     if (section === "self") {
-      return json({ account, canSetUp: Boolean(ownerSetupCode) && account.role === "client" && !(await hasOwner()) });
+      return json({ account, canSetUp: await canClaimOwner(account) });
     }
     if (section === "my-requests" && account.role === "client") {
       return json({ rows: await all<RequestRow>(`
@@ -248,7 +248,7 @@ async function saveReview(body: Input, account: AccountRow) {
 
 async function claimOwner(body: Input, account: AccountRow) {
   const code = field(body, "code", "setup code", 100);
-  if (!ownerSetupCode || account.role !== "client" || await hasOwner()) throw new Invalid("Owner setup is unavailable.", 403);
+  if (!ownerSetupCode || !(await canClaimOwner(account))) throw new Invalid("Owner setup is unavailable.", 403);
   const attempt = await db.prepare(`
     INSERT INTO owner_claim_attempts(account_id,attempts) VALUES(?,1)
     ON CONFLICT(account_id) DO UPDATE SET
